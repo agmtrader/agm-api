@@ -1,5 +1,6 @@
 
 from datetime import date, datetime
+from hashlib import sha256
 import re
 from src.utils.exception import ServiceError, ensure_error_id, handle_exception, log_service_error, wrap_unhandled_exception
 from src.components.tools.public.reporting import (
@@ -22,7 +23,7 @@ from src.utils.connectors.gmail import GmailConnector
 DAILY_ALIAS_ACCOUNT_EXCLUSIONS = frozenset({'U27090911'})
 
 
-# These contacts have explicitly asked not to receive funding reminders.
+# Explicit funding-reminder opt-outs requested by clients or the AGM owner.
 # Keep matching case-insensitive and whitespace-tolerant because contact data
 # can come from manually maintained reporting exports.
 UNFUNDED_EMAIL_EXCLUSIONS = frozenset({
@@ -30,6 +31,12 @@ UNFUNDED_EMAIL_EXCLUSIONS = frozenset({
     'andrealeon.aluz@gmail.com',
     'paulbernavidesr@gmail.com',
     'esquivelyrodriguez358@gmail.com',
+})
+
+# Additional owner-requested opt-outs use normalized email digests so newly
+# excluded recipient addresses do not need to be published in this repository.
+UNFUNDED_EMAIL_EXCLUSION_HASHES = frozenset({
+    '11e01a0f420ee9d64cbea1b11be06730c85160e56ac921f9434a4ffdd3bcaf73',
 })
 
 # Accounts that must never receive an unfunded funding reminder. The accounts
@@ -366,7 +373,9 @@ def send_unfunded_emails():
     summary = {'total': len(recipients), 'sent': 0, 'failed': 0, 'skipped': 0}
     for contact in recipients:
         client_email = contact.get('email')
-        if _normalized_email(client_email) in UNFUNDED_EMAIL_EXCLUSIONS:
+        normalized_email = _normalized_email(client_email)
+        if (normalized_email in UNFUNDED_EMAIL_EXCLUSIONS
+                or sha256(normalized_email.encode('utf-8')).hexdigest() in UNFUNDED_EMAIL_EXCLUSION_HASHES):
             contact.update(status='skipped', reason='Explicit email exclusion')
             summary['skipped'] += 1
             logger.info("Skipping unfunded email (explicit exclusion): account=%r" % contact.get('ibkr_account_number'))
