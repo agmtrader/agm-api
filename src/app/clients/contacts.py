@@ -1,4 +1,5 @@
 from flask import Blueprint, g, request
+import re
 from src.components.clients.contacts import (
     read_contacts,
     create_contact,
@@ -34,9 +35,12 @@ def reconcile_application_route():
     from src.components.clients.contact_identity import reconcile_application_contacts
     from src.utils.connectors.supabase import db
     payload = request.get_json(force=True) or {}
-    if not isinstance(payload, dict) or set(payload) != {'account_id'}:
-        raise ServiceError('Only account_id is accepted for application contact setup.', 422, 'contact_identity_invalid')
-    return reconcile_application_contacts(db, payload.get('account_id'))
+    if not isinstance(payload, dict) or 'account_id' not in payload or set(payload) - {'account_id', 'expected_identity_fingerprint'}:
+        raise ServiceError('An account_id and optional identity fingerprint are accepted for contact setup.', 422, 'contact_identity_invalid')
+    fingerprint = payload.get('expected_identity_fingerprint')
+    if 'expected_identity_fingerprint' in payload and (not isinstance(fingerprint, str) or not re.fullmatch(r'[0-9a-f]{64}', fingerprint)):
+        raise ServiceError('Invalid application identity fingerprint.', 422, 'contact_identity_invalid')
+    return reconcile_application_contacts(db, payload.get('account_id'), fingerprint)
 
 
 @bp.route('/create', methods=['POST'])

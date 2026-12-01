@@ -5,6 +5,7 @@ claim that applicant-supplied identity was verified. No provider calls occur in
 this transaction and generic contact reads never include the private tables.
 """
 import hashlib
+import json
 import re
 import unicodedata
 import uuid
@@ -66,7 +67,7 @@ def person_data(holder):
     return result
 
 
-def applicants(application):
+def _applicants(application):
     if not isinstance(application, dict) or not isinstance(application.get('customer'), dict):
         raise ServiceError('A saved application customer is required.', 422, 'contact_identity_invalid')
     customer = application['customer']
@@ -93,6 +94,24 @@ def applicants(application):
     raise ServiceError('Unsupported application customer type.', 422, 'contact_identity_invalid')
 
 
+def applicants(application):
+    people = _applicants(application)
+    for field in ('external_id', 'entity_id'):
+        supplied = [p[field] for p in people if p['type'] == 'person' and p[field] is not None]
+        if len(supplied) != len(set(supplied)):
+            fail('conflict', 'Different holders share a person identifier. AGM review is required.')
+    return people
+
+
+def identity_fingerprint(people):
+    """Bind a queued browser snapshot to the saved holders, without sending PII."""
+    values = [[p['type'], p['name'], p['external_id'],
+               str(p['entity_id']) if p['entity_id'] is not None else None,
+               p['birthday'].isoformat() if p['birthday'] else None,
+               sorted(p['documents'])] for p in people]
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
 def linked_person(link, application):
     """Only durable person IDs resolve legacy holder evidence; name is not proof."""
     try:
@@ -101,25 +120,37 @@ def linked_person(link, application):
         return None
     if link['entity_id'] is None and not link['external_id']:
         return None
-    matches = [p for p in people if
-               (link['entity_id'] is None or p['entity_id'] == link['entity_id']) and
-               (not link['external_id'] or p['external_id'] == link['external_id'])]
+    def compatible(person):
+        entity, external = person['entity_id'], person['external_id']
+        # Missing legacy fields are unknown, not disagreement. Populated
+        # contradictory entity IDs must never be bypassed by an external ID.
+        if entity is not None and link['entity_id'] is not None and entity != link['entity_id']:
+            return False
+        if external and external == link['external_id']:
+            return True
+        if entity is not None and entity == link['entity_id']:
+            return not external or not link['external_id']
+        # Older broker-derived applications put the numeric person entity in
+        # externalId, leaving entityId empty. Never use account/customer IDs.
+        return entity is None and link['entity_id'] is not None and external == str(link['entity_id'])
+
+    matches = [p for p in people if compatible(p)]
     return matches[0] if len(matches) == 1 else None
 
 
-def reconcile_application_contacts(db, account_id):
+def reconcile_application_contacts(db, account_id, expected_identity_fingerprint=None):
     try:
         account_id = uuid.UUID(str(account_id))
     except (ValueError, TypeError, AttributeError):
         raise ServiceError('A valid account_id is required.', 422, 'contact_identity_invalid') from None
     try:
-        return _reconcile(db, account_id)
+        return _reconcile(db, account_id, expected_identity_fingerprint)
     except SQLAlchemyError:
         # SQLAlchemy errors can embed parameter values, including identity data.
         raise ServiceError('Contact setup is temporarily unavailable.', 503, 'contact_identity_unavailable') from None
 
 
-def _reconcile(db, account_id):
+def _reconcile(db, account_id, expected_identity_fingerprint=None):
     contacts, accounts, links, identities, documents = [db.metadata.tables[t] for t in
         ('contact', 'account', 'account_contact', 'contact_identity', 'contact_identity_document')]
     stamp = datetime.now().strftime('%Y%m%d%H%M%S')
@@ -135,7 +166,11 @@ def _reconcile(db, account_id):
         if account['ibkr_account_number']:
             raise ServiceError('Contact setup is limited to pending applications.', 409, 'contact_identity_not_pending')
         people = applicants(account['application_json'])
-        account_links = conn.execute(select(links).where(links.c.account_id == account_id)).mappings().all()
+        if expected_identity_fingerprint is not None and identity_fingerprint(people) != expected_identity_fingerprint:
+            raise ServiceError('The saved applicants changed. Save the current details and retry.', 409, 'application_changed')
+        account_links = conn.execute(select(links, contacts.c.type.label('contact_type'))
+            .join(contacts, contacts.c.id == links.c.contact_id)
+            .where(links.c.account_id == account_id)).mappings().all()
         chosen = set()
         for person in people:
             scoped = [(documents.c.document_type == t) & (documents.c.issuing_country == c) &
@@ -143,7 +178,8 @@ def _reconcile(db, account_id):
             owner_ids = set(conn.execute(select(documents.c.contact_id).where(or_(*scoped))).scalars()) if scoped else set()
             # An existing exact link is additional identity evidence, not an email fallback.
             linked_ids = {l['contact_id'] for l in account_links if
-                ((person['entity_id'] is not None or person['external_id']) and
+                ((not l['contact_type'] or l['contact_type'] == person['type']) and
+                 (person['entity_id'] is not None or person['external_id']) and
                  (person['entity_id'] is None or l['entity_id'] == person['entity_id']) and
                  (not person['external_id'] or l['external_id'] == person['external_id']))}
             if len(owner_ids | linked_ids) > 1:
@@ -215,22 +251,29 @@ def _legacy_match(conn, contacts, links, accounts, identities, person, current_a
     candidates = conn.execute(select(contacts).where(or_(
         func.lower(func.trim(contacts.c.email)) == (person['email'] or '').lower(),
         func.lower(func.trim(contacts.c.name)) == person['name'].lower()))).mappings().all()
+    candidate_ids = [c['id'] for c in candidates if not c['type'] or c['type'] == 'person']
+    private_by_contact = {row['contact_id']: row for row in conn.execute(
+        select(identities).where(identities.c.contact_id.in_(candidate_ids))).mappings()} if candidate_ids else {}
+    evidence_by_contact = {}
+    if candidate_ids:
+        evidence = conn.execute(select(links, accounts.c.application_json).join(accounts, accounts.c.id == links.c.account_id)
+            .where(links.c.contact_id.in_(candidate_ids), accounts.c.id != current_account_id)).mappings()
+        for row in evidence:
+            evidence_by_contact.setdefault(row['contact_id'], []).append(row)
     matches, unresolved = set(), False
     supplied = set(person['documents'])
     for candidate in candidates:
         if candidate['type'] and candidate['type'] != 'person':
             continue
-        private = conn.execute(select(identities).where(identities.c.contact_id == candidate['id'])).mappings().one_or_none()
+        private = private_by_contact.get(candidate['id'])
         if private:
             # No supplied document matched this contact. Same birthday/name can
             # mean a replacement document, and requires an explicit review.
             if private['date_of_birth'] == person['birthday'] and name_key(candidate['name']) == name_key(person['name']):
                 unresolved = True
             continue
-        evidence = conn.execute(select(links, accounts.c.application_json).join(accounts, accounts.c.id == links.c.account_id)
-            .where(links.c.contact_id == candidate['id'], accounts.c.id != current_account_id)).mappings().all()
         established = False
-        for link in evidence:
+        for link in evidence_by_contact.get(candidate['id'], []):
             holder = linked_person(link, link['application_json'])
             if not holder or not holder['birthday'] or not holder['documents']:
                 continue
