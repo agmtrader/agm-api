@@ -29,7 +29,7 @@ def extract(content):
 
 if __name__ == '__main__':
     if len(sys.argv) != 1:
-        raise ValueError('The PDF worker only extracts native text; OCR uses Google Document AI.')
+        raise ValueError('The PDF worker only extracts native text.')
     content = sys.stdin.buffer.read(25 * 1024 * 1024 + 1)
     if not content.startswith(b'%PDF-') or len(content) > 25 * 1024 * 1024:
         raise ValueError('Invalid PDF input.')

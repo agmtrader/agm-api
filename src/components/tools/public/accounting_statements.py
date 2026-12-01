@@ -442,7 +442,7 @@ def kpis(rows):
                 all_data_reconciled=bool(required) and not unknown and reconciled == len(required))
 
 
-def pdf_text(content, *, ocr=False):
+def pdf_text(content):
     if not content.startswith(b'%PDF-') or len(content) > MAX_FILE:
         raise StatementError('The original PDF is invalid.')
     try:
@@ -455,30 +455,18 @@ def pdf_text(content, *, ocr=False):
             raise ValueError('Invalid PDF extraction result.')
     except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError):
         raise StatementError('PDF text could not be extracted. Check the original PDF.') from None
-    if not ocr:
-        return text
+    return text
 
-    from src.components.clients.document_processing import extract_document_ocr, GOOGLE_DOCUMENT_AI_PROVIDER
-    try:
-        result = extract_document_ocr(
-            content,
-            source_language='en',
-            languages=['en'],
-            mime_type='application/pdf',
-            provider=GOOGLE_DOCUMENT_AI_PROVIDER,
-            page_numbers=list(range(1, min(page_count, 2) + 1)),
-            max_file_bytes=MAX_FILE,
-            max_pages=2,
-            use_cache=False,
-        )
-    except Exception as exc:
+
+def _bank_pdf_text(content):
+    text = pdf_text(content)
+    if len(text.strip()) < 80:
         raise StatementError(
-            f'Google Document AI OCR failed ({type(exc).__name__}). '
-            'Check processor access and configuration.'
-        ) from exc
-    if not result.text.strip():
-        raise StatementError('Google Document AI OCR returned no text for the statement summary.')
-    return result.text
+            'This bank statement has insufficient readable PDF text. '
+            'Automatic OCR is disabled for accounting. '
+            'Provide a PDF with selectable text or review the original manually.'
+        )
+    return text
 
 
 def _summary(account, year, month, row):
@@ -491,13 +479,9 @@ def _summary(account, year, month, row):
     source = row['selected_pdf']
     def load():
         content = source_bytes(source)
-        text = pdf_text(content)
-        mode = 'native'
-        if len(text.strip()) < 80:
-            text = pdf_text(content, ocr=True)
-            mode = 'google_document_ai'
+        text = _bank_pdf_text(content)
         result = parse_bank_summary(text, account, year, month)
-        result['extraction'] = mode
+        result['extraction'] = 'native'
         return result
     return _cached(('summary', source['key'], source.get('modifiedTime'), account['source_account'], account['currency'], year, month), load, ttl=120)
 
@@ -632,8 +616,7 @@ def upload_original(account_id, year, month, original_name, encoded, actor):
                 if not re.search(re.escape(a['source_account']), text) or not any(re.search(p, text[:3000], re.I) for p in period_patterns):
                     raise StatementError('IBKR PDF identity or period could not be verified.')
             else:
-                text = pdf_text(content)
-                parse_bank_summary(text if len(text.strip()) >= 80 else pdf_text(content, ocr=True), a, year, month)
+                parse_bank_summary(_bank_pdf_text(content), a, year, month)
         elif a['institution'] == 'IBKR':
             parse_ibkr(content, a, year, month)
         else:
