@@ -1,3 +1,4 @@
+from werkzeug.exceptions import HTTPException
 import functools
 import traceback
 import uuid
@@ -136,6 +137,8 @@ def handle_exception(func):
                 # Keep the same failure object, excluding incidental cause/context
                 # exceptions from the final propagated exception chain.
                 raise err from None
+            except HTTPException:
+                raise
             except Exception as exc:
                 raise wrap_unhandled_exception(exc, func.__name__) from None
         except ServiceError as err:

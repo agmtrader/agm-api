@@ -4,6 +4,7 @@ import uuid
 import os
 
 from flask import Flask, g, jsonify, request, send_from_directory
+from werkzeug.exceptions import HTTPException
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager, create_access_token
 from dotenv import load_dotenv
@@ -196,6 +197,21 @@ def start_api():
         if error.status_code >= 500:
             log_service_error(error, request.endpoint or 'flask.service_error')
         return jsonify(build_error_payload(error)), error.status_code
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        # Preserve protocol headers such as Content-Range and Allow.
+        response = error.get_response()
+        err = ServiceError(
+            message=error.name,
+            status_code=response.status_code,
+            error_id=getattr(g, 'request_id', None),
+        )
+        if err.status_code >= 500:
+            log_service_error(err, request.endpoint or 'flask.http_error')
+        response.set_data(app.json.dumps(build_error_payload(err)))
+        response.content_type = 'application/json'
+        return response
 
     @app.errorhandler(Exception)
     def unexpected_error(error):
