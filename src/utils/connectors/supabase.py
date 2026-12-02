@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, Date, Index, BigInteger, Boolean, ForeignKey, Text, create_engine, Column, Integer, BIGINT, Numeric, Identity, func
+from sqlalchemy import CheckConstraint, Date, DateTime, Index, BigInteger, Boolean, ForeignKey, Text, create_engine, Column, Integer, BIGINT, Numeric, Identity, func
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY, TIMESTAMP
 import uuid
@@ -116,6 +116,31 @@ class Supabase:
         return engine
 
     def _setup_models(self):
+
+        class ManagementCommissionOverride(self.Base):
+            __tablename__ = 'management_commission_overrides'
+            account = Column(Text, primary_key=True)
+            advisor = Column(Text, nullable=False)
+            allocations = Column(JSONB, nullable=False)
+            version = Column(Integer, nullable=False)
+            created_at = Column(DateTime(timezone=True), nullable=False)
+            updated_at = Column(DateTime(timezone=True), nullable=False)
+            updated_by = Column(UUID(as_uuid=True), ForeignKey('user.id'), nullable=True)
+            updated_by_email = Column(Text, nullable=False)
+
+        class ManagementCommissionOverrideHistory(self.Base):
+            __tablename__ = 'management_commission_override_history'
+            id = Column(UUID(as_uuid=True), primary_key=True)
+            account = Column(Text, ForeignKey('management_commission_overrides.account'), nullable=False)
+            version = Column(Integer, nullable=False)
+            action = Column(Text, nullable=False)
+            old_values = Column(JSONB, nullable=True)
+            new_values = Column(JSONB, nullable=False)
+            actor_id = Column(UUID(as_uuid=True), ForeignKey('user.id'), nullable=True)
+            actor_email = Column(Text, nullable=False)
+            changed_at = Column(DateTime(timezone=True), nullable=False)
+            reason = Column(Text, nullable=False)
+            source = Column(Text, nullable=True)
 
         class User(self.Base):
             __tablename__ = 'user'

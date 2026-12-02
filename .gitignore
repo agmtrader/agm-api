@@ -203,3 +203,7 @@ cython_debug/
 
 !dev/deploy_clients_job.py
 !dev/deploy_market_job.py
+
+# Reviewed schema and owner-supplied initial commission allocations.
+!operations/management_commission_overrides.sql
+!operations/management_commission_overrides_seed.sql

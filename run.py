@@ -286,6 +286,8 @@ def start_api():
     app.register_blueprint(fee_template_requests.bp, url_prefix='/fee_template_requests')
     app.register_blueprint(flagged_deposits.bp, url_prefix='/flagged_deposits')
     app.register_blueprint(advisor_changes.bp, url_prefix='/advisor_changes')
+    from src.app.clients import commission_overrides
+    app.register_blueprint(commission_overrides.bp, url_prefix='/commission_overrides')
     app.register_blueprint(management_type_requests.bp, url_prefix='/management_type_requests')
     app.register_blueprint(document_review_emails.bp, url_prefix='/document_review_emails')
     app.register_blueprint(document_review_messages.bp, url_prefix='/document_review_messages')
