@@ -445,7 +445,7 @@ def send_unfunded_emails():
     
 @handle_exception
 def update_account_aliases():
-    """Update missing aliases from fresh account details joined to internal accounts."""
+    """Update aliases missing from both fresh account details and the Clients report."""
     from collections import Counter
     from src.components.tools.public.reporting import get_ibkr_details
     from src.components.clients.accounts import read_accounts, update_account_alias
@@ -479,8 +479,6 @@ def update_account_aliases():
         alias = source.get('accountAlias')
         status = re.sub(r'[^a-z]+', ' ', str(source.get('clearingStatusDescription') or '').lower()).strip()
         reason = None
-        if number in DAILY_ALIAS_ACCOUNT_EXCLUSIONS:
-            continue
         if numbers[number] != 1 or not detail:
             reason = 'Missing or ambiguous account details or internal account'
         elif (detail.get('_agm_refresh') or {}).get('status') != 'fresh':
@@ -491,13 +489,41 @@ def update_account_aliases():
             continue
         elif not status:
             reason = 'Missing account status'
-        elif status in ('rejected', 'closed', 'funded pending'):
+        elif number in DAILY_ALIAS_ACCOUNT_EXCLUSIONS or status in ('rejected', 'closed', 'funded pending'):
             continue
         if reason:
             skipped_accounts.append({'account_id': number, 'reason': reason})
             continue
         pending_accounts.append({'account_id': number, 'title': source.get('accountTitle'),
                                  'old_alias': alias, 'master_account': row.get('master_account')})
+
+    # An omitted account-details alias can still exist in the Clients report.
+    # Require one matching Clients row before treating its alias as missing;
+    # absent or ambiguous rows cannot establish that an update is needed.
+    clients = get_clients_report() if pending_accounts else []
+    if not isinstance(clients, list) or any(not isinstance(row, dict) for row in clients):
+        raise ValueError('Invalid Clients report population')
+    clients_by_number = {}
+    for row in clients:
+        number = str(row.get('Account ID') or '').strip().upper()
+        if number:
+            clients_by_number.setdefault(number, []).append(row)
+
+    confirmed_pending = []
+    for account in pending_accounts:
+        matches = clients_by_number.get(account['account_id'], [])
+        client_alias = matches[0].get('Alias') if len(matches) == 1 else None
+        if len(matches) != 1:
+            reason = 'Missing or ambiguous account in Clients report'
+        elif client_alias is not None and not isinstance(client_alias, str):
+            reason = 'Invalid alias value in Clients report'
+        elif isinstance(client_alias, str) and client_alias.strip() not in ('', '-'):
+            reason = 'Alias already present in Clients report'
+        else:
+            confirmed_pending.append(account)
+            continue
+        skipped_accounts.append({'account_id': account['account_id'], 'reason': reason})
+    pending_accounts = confirmed_pending
 
     updated_accounts = []
     failed_accounts = []
