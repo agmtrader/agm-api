@@ -192,6 +192,24 @@ def render(payload, execution):
         if condition.get('type') == 'Completed' and condition.get('status') != 'True':
             errors.append(f'Cloud Run: {safe_error(condition.get("reason"))}; inspect private execution logs')
     section(lines, 'Runner / execution errors', errors)
+    # End with explicit task-source health; missing evidence is never success.
+    lines.append('')
+    lines.append('Task collection state:')
+    steps = {step.get('name'): step for step in extract.get('steps', [])}
+    for name in ('compliance_tasks', 'pending_tasks', 'registration_tasks'):
+        step = steps.get(name, {})
+        counts = step.get('summary', {})
+        if name == 'compliance_tasks':
+            lines.append(f'  - {name}: {text(step.get("status"))}; manual Portal export, '
+                         'publication does not establish fresh broker capture.')
+        else:
+            lines.append(f'  - {name}: {text(step.get("status"))}; '
+                         f'{text(counts.get("successful"))} fresh accounts, '
+                         f'{text(counts.get("failed"))} failed, '
+                         f'{text(counts.get("retained_stale"))} retained stale, '
+                         f'{text(counts.get("unavailable"))} unavailable, '
+                         f'{text(counts.get("skipped"))} skipped; '
+                         f'{text(counts.get("task_rows"))} task observations (not unique actionable tasks).')
     return '\n'.join(lines)
 
 

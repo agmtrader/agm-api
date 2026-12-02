@@ -75,6 +75,14 @@ def safe_upstream_details(details):
         value = safe_diagnostic_text(details.get(key), 500 if key == 'ibkr_message' else 120)
         if value:
             allowed[key] = value
+    for key in ('ibkr_operation', 'ibkr_failure_reason', 'dependency', 'operation', 'upstream_reason'):
+        value = details.get(key)
+        if isinstance(value, str) and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]{0,79}', value):
+            allowed[key] = value
+    for key in ('ibkr_attempts', 'attempts', 'upstream_status'):
+        value = details.get(key)
+        if type(value) is int and 0 <= value <= 599:
+            allowed[key] = value
     for key in ('agreement_batch', 'agreement_batches', 'agreement_signed_bytes'):
         value = details.get(key)
         if type(value) is int and 0 <= value <= 20_000_000:

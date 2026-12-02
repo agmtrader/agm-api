@@ -24,6 +24,8 @@ FILES = ('src/components/tools/private/bond_market_data.py', 'src/jobs/__init__.
          'src/utils/ibkr_compliance.py', 'src/utils/ibkr_errors.py', 'src/utils/error_diagnostics.py',
          'src/jobs/market_result.py', 'src/components/tools/private/etl.py',
          'src/utils/connectors/ibkr_trading_api.py')
+FILES += ('src/utils/dependency_recovery.py', 'src/utils/connectors/ibkr_web_api.py',
+          'src/utils/exception.py')
 
 
 def committed(ref, path):

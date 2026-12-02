@@ -1,3 +1,4 @@
+from werkzeug.exceptions import HTTPException
 from functools import wraps
 
 from flask import Response, jsonify
@@ -49,6 +50,8 @@ def format_response(func):
             if err.status_code >= 500:
                 log_service_error(err, func.__name__)
             return jsonify(build_error_payload(err)), err.status_code
+        except HTTPException:
+            raise
         except Exception as exc:
             err = wrap_unhandled_exception(exc, func.__name__)
             log_service_error(err, func.__name__)
