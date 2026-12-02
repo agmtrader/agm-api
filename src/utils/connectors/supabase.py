@@ -1,6 +1,6 @@
-from sqlalchemy import CheckConstraint, Date, Index, BigInteger, Boolean, ForeignKey, Text, create_engine, Column, Integer, BIGINT, Numeric, Identity
+from sqlalchemy import CheckConstraint, Date, Index, BigInteger, Boolean, ForeignKey, Text, create_engine, Column, Integer, BIGINT, Numeric, Identity, func
 from sqlalchemy.engine import URL, make_url
-from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY
+from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY, TIMESTAMP
 import uuid
 from sqlalchemy.ext.declarative import declarative_base
 from datetime import datetime
@@ -446,6 +446,44 @@ class Supabase:
             previous_type = Column(Text, nullable=True)
             new_type = Column(Text, nullable=True)
 
+        # Existing accounting tables, declared to keep deployment schema checks exact.
+        # This metadata does not create tables or change commission calculations.
+        class ManagementCommissionOverride(self.Base):
+            __tablename__ = 'management_commission_overrides'
+            account = Column(Text, primary_key=True, nullable=False)
+            advisor = Column(Text, nullable=False)
+            allocations = Column(JSONB, nullable=False)
+            version = Column(Integer, nullable=False)
+            created_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+            updated_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+            updated_by = Column(UUID(as_uuid=True), ForeignKey('user.id'), nullable=True)
+            updated_by_email = Column(Text, nullable=False)
+            __table_args__ = (
+                CheckConstraint("account ~ '^[A-Z][A-Z0-9]{1,31}$'", name='management_commission_overrides_account_check'),
+                CheckConstraint("advisor = btrim(advisor) and length(advisor) between 1 and 120", name='management_commission_overrides_advisor_check'),
+                CheckConstraint("agm_accounting.valid_override_allocations(allocations)", name='management_commission_overrides_allocations_check'),
+                CheckConstraint("version > 0", name='management_commission_overrides_version_check'),
+            )
+
+        class ManagementCommissionOverrideHistory(self.Base):
+            __tablename__ = 'management_commission_override_history'
+            id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+            account = Column(Text, ForeignKey('management_commission_overrides.account'), nullable=False)
+            version = Column(Integer, nullable=False)
+            action = Column(Text, nullable=False)
+            old_values = Column(JSONB, nullable=True)
+            new_values = Column(JSONB, nullable=False)
+            actor_id = Column(UUID(as_uuid=True), ForeignKey('user.id'), nullable=True)
+            actor_email = Column(Text, nullable=False)
+            changed_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+            reason = Column(Text, nullable=False)
+            source = Column(Text, nullable=True)
+            __table_args__ = (
+                CheckConstraint("action in ('import','create','update')", name='management_commission_override_history_action_check'),
+                CheckConstraint("length(btrim(reason)) between 1 and 1000", name='management_commission_override_history_reason_check'),
+                Index('management_commission_override_history_account_version', 'account', 'version', unique=True),
+            )
+
         class RiskProfile(self.Base):
             __tablename__ = 'risk_profile'
             id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -523,6 +561,8 @@ class Supabase:
         self.FlaggedDeposit = FlaggedDeposit
         self.InvestmentProposal = InvestmentProposal
         self.ManagementTypeRequest = ManagementTypeRequest
+        self.ManagementCommissionOverride = ManagementCommissionOverride
+        self.ManagementCommissionOverrideHistory = ManagementCommissionOverrideHistory
         self.RiskProfile = RiskProfile    
         self.TradeTicket = TradeTicket
         self.TransactionMonitoringAlert = TransactionMonitoringAlert
