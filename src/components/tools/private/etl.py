@@ -27,6 +27,28 @@ from src.components.tools.public.reporting import get_bond_report
 from src.utils.logger import logger
 from src.utils.lazy_client import LazyClient
 from src.utils.ibkr_compliance import build_compliance_report
+from src.utils.dependency_recovery import capture_recoveries, execute_drive_publication
+from src.utils.error_diagnostics import safe_upstream_details
+
+
+class MarketExtractionFailure(RuntimeError):
+    pass
+
+
+class ClientsTaskExtractionFailure(RuntimeError):
+    pass
+
+
+class ClientsDetailsExtractionFailure(RuntimeError):
+    pass
+
+
+class TaskSnapshotUnavailable(ValueError):
+    pass
+
+
+class MarketSnapshotUnavailable(ValueError):
+    pass
 
 logger.announcement('Initializing Reporting Service', type='info')
 Drive = LazyClient(GoogleDrive)
@@ -175,10 +197,11 @@ def extract_data(etl_config) -> dict:
             })
             continue
         try:
-            if file_config.get('task_type') in ('pending', 'registration'):
-                result = extract_func(file_config, excluded_accounts=task_exclusions)
-            else:
-                result = extract_func(file_config)
+            with capture_recoveries() as recoveries:
+                if file_config.get('task_type') in ('pending', 'registration'):
+                    result = extract_func(file_config, excluded_accounts=task_exclusions)
+                else:
+                    result = extract_func(file_config)
             if step_name == 'account_details' and isinstance(result, dict):
                 task_exclusions = {
                     row['account_id']: row['reason'] for row in result.get('outcomes', [])
@@ -204,9 +227,13 @@ def extract_data(etl_config) -> dict:
                 outcome['source_file_id'] = source['id']
                 outcome['source_file'] = source['name']
             steps.append(dict(outcome, name=step_name))
+            if recoveries:
+                steps[-1]['dependency_recoveries'] = recoveries
         except Exception as e:
             logger.error(f'Error during {step_name}: {e}')
             outcome = {'name': step_name, 'status': 'failed', 'error': str(e)}
+            outcome.update(error_type=type(e).__name__, error_code=getattr(e, 'code', None),
+                           diagnostics=safe_upstream_details(getattr(e, 'details', {})))
             if file_config.get('pipeline') == 'clients' and file_config.get('task_type'):
                 outcome['task_extract_stage'] = file_config.get('_task_extract_stage')
                 outcome['error_type'] = type(e).__name__
@@ -219,8 +246,8 @@ def extract_data(etl_config) -> dict:
                 # Report a bounded, recognizable exception without exposing the
                 # provider exception message or interrupting the remaining stages.
                 try:
-                    raise RuntimeError('Clients ETL account details extraction failed') from None
-                except RuntimeError:
+                    raise ClientsDetailsExtractionFailure('Clients ETL account details extraction failed') from None
+                except ClientsDetailsExtractionFailure:
                     logger.exception('Account details refresh failed; review the Clients ETL outcome')
             if file_config.get('pipeline') == 'market_data':
                 frames = traceback.extract_tb(e.__traceback__)
@@ -229,6 +256,20 @@ def extract_data(etl_config) -> dict:
                 logger.error(f'MARKET_EXTRACT_FAILURE source={step_name} '
                              f'error_type={type(e).__name__} code={getattr(e, "code", None)} '
                              f'locations={locations}')
+            failure_type = (MarketExtractionFailure if file_config.get('pipeline') == 'market_data'
+                            else ClientsTaskExtractionFailure if file_config.get('task_type') else None)
+            if failure_type:
+                diagnostic = json.dumps(outcome['diagnostics'], sort_keys=True)
+                try:
+                    raise failure_type(
+                        f"Extract {step_name} failed: type={outcome['error_type']} "
+                        f"code={outcome['error_code']} upstream={diagnostic}"
+                    ) from None
+                except failure_type:
+                    logger.exception(f"Final {file_config.get('pipeline')} extraction failure: {step_name}")
+            if recoveries:
+                outcome['dependency_recoveries'] = recoveries
+            file_config['_extract_failure'] = deepcopy(outcome)
             steps.append(outcome)
         if file_config.get('_session_recoveries'):
             steps[-1]['session_recoveries'] = deepcopy(file_config['_session_recoveries'])
@@ -1509,15 +1550,34 @@ def transform_data(etl_config) -> dict:
         if not config.get('backup_folder_id'):
             logger.warning(f"Skipping report '{config.get('name')}' because backup_folder_id is empty.")
             continue
+        failure = config.get('_extract_failure')
+        requires_current_source = (config.get('pipeline') == 'market_data'
+                                   or config.get('task_type') in ('pending', 'registration')
+                                   or config.get('name') == 'account_details')
+        if failure and requires_current_source:
+            processed_reports.append({
+                'name': config.get('name'), 'status': 'failed',
+                'error': 'Current-run extraction failed; previous resource preserved',
+                'error_code': 'source_extract_failed', 'caused_by': deepcopy(failure),
+            })
+            logger.warning(f"ETL_TRANSFORM_BLOCKED source={config.get('name')} reason=source_extract_failed")
+            continue
         try:
-            report_result = process_report(config)
+            with capture_recoveries() as recoveries:
+                report_result = process_report(config)
+            if recoveries:
+                report_result['dependency_recoveries'] = recoveries
             processed_reports.append(report_result)
         except Exception as e:
             logger.error(f"Failed transforming report '{config.get('name')}': {e}")
             processed_reports.append({
                 'name': config.get('name'),
                 'status': 'failed',
-                'error': str(e)
+                'error': str(e),
+                'error_type': type(e).__name__,
+                'error_code': getattr(e, 'code', None),
+                'diagnostics': safe_upstream_details(getattr(e, 'details', {})),
+                **({'dependency_recoveries': recoveries} if recoveries else {}),
             })
     logger.announcement('Files processed.', type='success')
 
@@ -1545,7 +1605,8 @@ def _upload_market_snapshot(config, frame):
 def _publish_report(filename, mime_type, payload, *, folder_id=None):
     """Verify a staged upload before updating the stable resource, without pre-delete.
 
-    An interrupted update has an uncertain outcome; never replay it automatically.
+    Explicit quota rejections get bounded retries. An interrupted update is
+    accepted only after independent readback; never replay an uncertain write.
     The old stable file is never deleted, so its identity/permissions survive.
     Uncertain staging files use a noncanonical name and are left for inspection.
     """
@@ -1572,13 +1633,31 @@ def _publish_report(filename, mime_type, payload, *, folder_id=None):
 
     verify(Drive.service.files().get(fileId=stage_id, supportsAllDrives=True, fields=fields).execute())
     if existing:
-        result = Drive.service.files().update(fileId=existing[0]['id'], supportsAllDrives=True,
-            media_body=MediaIoBaseUpload(BytesIO(raw), mimetype=mime_type, resumable=True),
-            fields=fields).execute()
+        destination_id = existing[0]['id']
+        def request_factory():
+            return Drive.service.files().update(fileId=destination_id, supportsAllDrives=True,
+                media_body=MediaIoBaseUpload(BytesIO(raw), mimetype=mime_type, resumable=True),
+                fields=fields)
+        operation = 'update_report_content'
     else:
-        result = Drive.service.files().update(fileId=stage_id, supportsAllDrives=True,
-            body={'name': filename}, fields=fields).execute()
-    verify(result)
+        destination_id = stage_id
+        def request_factory():
+            return Drive.service.files().update(fileId=stage_id, supportsAllDrives=True,
+                body={'name': filename}, fields=fields)
+        operation = 'publish_staged_report'
+    def readback():
+        metadata = Drive.service.files().get(fileId=destination_id, supportsAllDrives=True,
+                                             fields=fields).execute()
+        if not existing and metadata.get('name') != filename:
+            raise ValueError('Staged report name was not published')
+        return metadata
+    def verify_destination(metadata):
+        verify(metadata)
+        if metadata.get('id') != destination_id:
+            raise ValueError('Report publication returned a different destination')
+        if not existing and metadata.get('name') != filename:
+            raise ValueError('Staged report name was not published')
+    result = execute_drive_publication(request_factory, readback, verify_destination, operation=operation)
     if existing:
         try:
             Drive.delete_file(file_id=stage_id)
@@ -1609,7 +1688,7 @@ def process_report(config):
             from src.components.tools.private.ibkr_task_refresh import decode_snapshot
             source = config.get('_task_extracted_source')
             if not source or not any(file['id'] == source['id'] for file in files):
-                raise ValueError('No task snapshot from this ETL run; previous resource preserved')
+                raise TaskSnapshotUnavailable('No task snapshot from this ETL run; previous resource preserved')
             raw = Drive.download_file(file_id=source['id'], parse=False)
             rows = decode_snapshot(raw, config['task_type'])
             _publish_report(output_filename, 'text/csv', base64.b64encode(raw).decode('ascii'))
@@ -1662,7 +1741,7 @@ def process_report(config):
         if config.get('pipeline') == 'market_data':
             source = config.get('_extracted_source')
             if not isinstance(source, dict) or not source.get('id'):
-                raise ValueError('No source from this market ETL run; previous report preserved')
+                raise MarketSnapshotUnavailable('No source from this market ETL run; previous report preserved')
             files = [file for file in files if file.get('id') == source['id']]
             if len(files) != 1:
                 raise ValueError('Current-run market source is missing or ambiguous')
@@ -1735,9 +1814,11 @@ def process_report(config):
             file_payload = csv_content
         
         _publish_report(output_filename, output_mime_type, file_payload)
-    except Exception:
+    except Exception as error:
         # Preserve traceback/cause without interpolating the complete config.
-        logger.exception(f'Error processing report {config.get("name", "unknown")}')
+        diagnostic = json.dumps(safe_upstream_details(getattr(error, 'details', {})), sort_keys=True)
+        logger.exception(f'Error processing report {config.get("name", "unknown")} '
+                         f'code={getattr(error, "code", None)} upstream={diagnostic}')
         raise
     logger.announcement(f'{config} successfully processed.', type='success')
     return {
@@ -2292,6 +2373,7 @@ def _runtime_etl_config(etl_config, now=None):
 
     for file_config in runtime_config.get('files', []):
         file_config.pop('_task_extracted_source', None)
+        file_config.pop('_extract_failure', None)
         file_config.pop('_details_extracted_source', None)
         file_config.pop('_manual_input_error', None)
         file_config.pop('_extracted_source', None)

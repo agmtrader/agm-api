@@ -14,6 +14,8 @@ ALLOWED = {'src/jobs/__init__.py', 'src/jobs/clients_etl.py', 'src/jobs/storage.
            'src/components/tools/private/etl.py',
            'src/components/tools/private/ibkr_task_refresh.py',
            'src/components/tools/private/ibkr_details_refresh.py', 'cache/accepted_coverage.json'}
+ALLOWED.update({'src/utils/dependency_recovery.py', 'src/utils/connectors/ibkr_web_api.py',
+                'src/utils/error_diagnostics.py', 'src/utils/exception.py'})
 
 
 def main():

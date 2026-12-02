@@ -15,6 +15,8 @@ from threading import RLock
 from urllib.parse import quote
 import hashlib
 import inspect
+from contextlib import nullcontext
+from src.utils.dependency_recovery import IBKRReadFailure, record_recovery, transient_ibkr_read
 
 logger.announcement('Initializing Interactive Brokers Web API Service', type='info')
 logger.announcement('Initialized Interactive Brokers Web API Service', type='success')
@@ -81,23 +83,54 @@ def credential_locked(func):
     return wrapped
 
 
-def retry_on_connection_error(max_retries=3, delay=1):
-    """Retry decorator to gracefully handle transient connection errors such as broken pipes.
+def retry_on_connection_error(max_retries=3, delay=1, *, read_only=False):
+    """Recover allowlisted reads through wrapped transport errors before reporting.
 
-    If a connection-related error is detected, the wrapped function will be re-executed
-    up to *max_retries* times with exponential back-off. Between retries the cached
-    OAuth token is cleared so that a fresh connection is established on the next
-    attempt.
+    Safe reads have at most three attempts and one recognized expired-token
+    refresh. Other methods retain their existing connection-message policy;
+    this does not authorize new retries of broker mutations.
     """
     def decorator(func):
+        @handle_exception
         @wraps(func)
         def wrapper(self, *args, **kwargs):
+            # Own the final exception boundary outside all attempts. Inner
+            # component handlers must not report a failure that later recovers.
+            lock = getattr(self, '_credential_lock', None) if read_only else None
+            with lock if lock is not None else nullcontext():
+                return attempt_read(self, *args, **kwargs)
+
+        def attempt_read(self, *args, **kwargs):
             last_exception = None
+            refreshed_expired_token = False
             for attempt in range(max_retries):
                 try:
-                    return func(self, *args, **kwargs)
+                    result = func(self, *args, **kwargs)
+                    if read_only and attempt:
+                        record_recovery('ibkr', func.__name__, recovery_reason, attempt + 1)
+                    return result
                 except Exception as e:
                     last_exception = e
+                    if read_only:
+                        recovery_reason = transient_ibkr_read(e)
+                        if recovery_reason is None:
+                            raise
+                        if (attempt == max_retries - 1
+                                or recovery_reason == 'access_token_expired' and refreshed_expired_token):
+                            raise IBKRReadFailure(
+                                f'IBKR read failed after {attempt + 1} attempts ({recovery_reason}).',
+                                502, code='ibkr_read_' + recovery_reason,
+                                details={**safe_upstream_details(getattr(e, 'details', {})),
+                                         'ibkr_operation': func.__name__, 'ibkr_attempts': attempt + 1,
+                                         'ibkr_failure_reason': recovery_reason},
+                            ).with_traceback(e.__traceback__) from None
+                        if recovery_reason == 'access_token_expired':
+                            self._invalidate_token()
+                            refreshed_expired_token = True
+                        logger.warning(f'IBKR_READ_RETRY operation={func.__name__} '
+                                       f'reason={recovery_reason} attempt={attempt + 1} limit={max_retries}')
+                        time.sleep(delay * (2 ** attempt))
+                        continue
                     error_msg = str(e).lower()
                     if any(err in error_msg for err in [
                         'broken pipe', 'connection reset', 'connection aborted',
@@ -113,6 +146,7 @@ def retry_on_connection_error(max_retries=3, delay=1):
                             time.sleep(delay * (attempt + 1))
                             continue
                     # Not a retriable error or retries exhausted – re-raise
+                    e._ibkr_replay_unsafe = True
                     raise
             # All retries exhausted – raise the last captured exception
             raise last_exception
@@ -326,7 +360,7 @@ class IBKRWebAPI:
             headers = {
                 "Authorization": f"Bearer {token}"
             }
-            response = requests.get(url, headers=headers)
+            response = requests.get(url, headers=headers, timeout=(10, 30))
             if response.status_code != 200:
                 raise_ibkr_response_error(response, account_access="/accounts" in url)
             
@@ -351,7 +385,7 @@ class IBKRWebAPI:
                 "Authorization": f"Bearer {token}"
             }
 
-            response = requests.get(url, headers=headers)
+            response = requests.get(url, headers=headers, timeout=(10, 30))
             if response.status_code != 200:
                 if response.status_code == 403:
                     # IBKR is reachable, but this credential set is not
@@ -400,7 +434,7 @@ class IBKRWebAPI:
             headers = {
                 "Authorization": f"Bearer {token}"
             }
-            response = requests.get(url, headers=headers)
+            response = requests.get(url, headers=headers, timeout=(10, 30))
             if response.status_code != 200:
                 raise_ibkr_response_error(response, account_access="/accounts" in url)
             logger.success(f"Registration tasks fetched successfully")
@@ -423,7 +457,7 @@ class IBKRWebAPI:
             headers = {
                 "Authorization": f"Bearer {token}"
             }
-            response = requests.get(url, headers=headers)
+            response = requests.get(url, headers=headers, timeout=(10, 30))
             if response.status_code != 200:
                 raise_ibkr_response_error(response, account_access="/accounts" in url)
             logger.success(f"Pending tasks fetched successfully")
@@ -2122,5 +2156,7 @@ for _method_name in [
         setattr(
             IBKRWebAPI,
             _method_name,
-            retry_on_connection_error()(getattr(IBKRWebAPI, _method_name))
+            retry_on_connection_error(read_only=_method_name in {
+                'list_accounts', 'get_account_details', 'get_registration_tasks', 'get_pending_tasks',
+            })(getattr(IBKRWebAPI, _method_name))
         )

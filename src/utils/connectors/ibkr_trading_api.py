@@ -855,5 +855,12 @@ for _method_name in [
         setattr(
             IBKRTradingAPI,
             _method_name,
-            retry_on_connection_error()(getattr(IBKRTradingAPI, _method_name)),
+            retry_on_connection_error(read_only=_method_name in {
+                'get_brokerage_accounts', 'get_portfolio_accounts', 'get_portfolio_positions',
+                'get_portfolio_analyst_allocation', 'get_portfolio_analyst_performance',
+                'get_portfolio_analyst_transactions', 'get_all_watchlists', 'get_watchlist_information',
+                'get_market_data_snapshot', 'get_market_scanner_params', 'run_market_scanner',
+                'get_historical_market_data', 'get_securities_by_symbol', 'get_security_info',
+                'get_all_conids_from_exchange', 'get_contract_info',
+            })(getattr(IBKRTradingAPI, _method_name)),
         )
