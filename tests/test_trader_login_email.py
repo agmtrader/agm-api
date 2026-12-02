@@ -61,7 +61,7 @@ class TraderMailTest(unittest.TestCase):
         return self.client.post(
             "/trader/send_login_code",
             headers=self.headers.get(identity, {}),
-            json={"email": "customer@example.test", "code": "00123456", **fields},
+            json={"email": "customer@example.test", "code": "001234", **fields},
         )
 
     def test_trader_can_send_only_the_fixed_message_to_one_address(self):
@@ -74,8 +74,8 @@ class TraderMailTest(unittest.TestCase):
             base64.urlsafe_b64decode(payload["body"]["raw"])
         )
         self.assertEqual(message["To"], "customer@example.test")
-        self.assertIn("00123456", message.get_content())
-        self.assertNotIn("00123456", message["Subject"])
+        self.assertIn("001234", message.get_content())
+        self.assertNotIn("001234", message["Subject"])
         self.assertIsNone(message["Cc"])
         self.assertIsNone(message["Bcc"])
 
@@ -92,8 +92,10 @@ class TraderMailTest(unittest.TestCase):
             {"cc": "other@example.test"},
             {"email": "customer@example.test,other@example.test"},
             {"email": "customer@example.test\r\nBcc: other@example.test"},
+            {"code": "12345"},
             {"code": "1234567"},
-            {"code": 12345678},
+            {"code": "12345678"},
+            {"code": 123456},
         ):
             self.assertEqual(self.send_code("trader", **fields).status_code, 400)
         self.send.assert_not_called()

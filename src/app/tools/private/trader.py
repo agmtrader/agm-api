@@ -12,7 +12,7 @@ from src.utils.response import format_response
 
 
 bp = Blueprint("trader", __name__)
-CODE_PATTERN = re.compile(r"[0-9]{8}")
+CODE_PATTERN = re.compile(r"[0-9]{6}")
 EMAIL_PATTERN = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
 
