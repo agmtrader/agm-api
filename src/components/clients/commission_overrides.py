@@ -10,6 +10,7 @@ from src.utils.connectors.supabase import db
 from src.utils.exception import ServiceError
 
 EDITOR_EMAIL = 'cr@agmtechnology.com'
+HOUSE_VIEWER_EMAILS = {EDITOR_EMAIL, 'aa@agmtechnology.com'}
 HOUSE_RECIPIENTS = {'AGM', 'AGA'}
 
 
@@ -54,14 +55,15 @@ def _snapshot(value, privileged):
 
 
 def read_overrides():
-    _, privileged = _principal()
+    user, can_edit = _principal()
+    privileged = str(user.get('email') or '').strip().lower() in HOUSE_VIEWER_EMAILS
 
     @db.with_session(commit=False)
     def read(session):
         rows = session.execute(text('SELECT * FROM public.management_commission_overrides ORDER BY account')).mappings().all()
-        result = {'rows': [_row(row, privileged) for row in rows], 'can_edit': privileged,
+        result = {'rows': [_row(row, privileged) for row in rows], 'can_edit': can_edit,
                   'can_view_house': privileged, 'advisors': [], 'recipients': [], 'accounts': []}
-        if privileged:
+        if can_edit:
             # Workbook labels are preserved, including names which differ from today's advisor directory.
             advisors = {row['advisor'] for row in rows}
             advisors.update(session.execute(text('SELECT name FROM public.advisor WHERE name IS NOT NULL')).scalars())
@@ -76,7 +78,8 @@ def read_overrides():
 
 
 def read_override_history(account, before_version=None):
-    _, privileged = _principal()
+    user, _ = _principal()
+    privileged = str(user.get('email') or '').strip().lower() in HOUSE_VIEWER_EMAILS
     account = _account(account)
     if before_version is not None:
         if not str(before_version).isdigit() or not 1 <= int(before_version) <= 2147483647:
