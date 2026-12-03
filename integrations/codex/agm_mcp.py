@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 ORIGIN = "https://api.agmtechnology.com"
-VERSION = "0.3.8"
+VERSION = "0.3.9"
 DOCS = Path(__file__).with_name("docs.html")
 if not DOCS.is_file():  # Development checkout; installed plugins bundle a snapshot.
     DOCS = Path(__file__).resolve().parents[2] / "public/static/docs.html"
@@ -28,6 +28,10 @@ READS = PUBLIC_READS | {
     "/accounts/comments", "/accounts/contacts", "/accounts/instructions", "/accounts/read",
     "/accounts/ibkr/financial_ranges", "/accounts/ibkr/business_and_occupation",
     "/accounts/ibkr/product_country_bundles", "/accounts/ibkr/complex_asset_transfer_brokers",
+    "/accounts/ibkr/account_holder_edit_context", "/accounts/ibkr/details",
+    "/accounts/ibkr/external_asset_transfers", "/accounts/ibkr/instructions",
+    "/accounts/ibkr/login_messages", "/accounts/ibkr/pending_tasks", "/accounts/ibkr/positions",
+    "/accounts/ibkr/registration_tasks", "/actions/review_document_metadata",
     "/advisors/me/accounts", "/advisors/me/latest_nav", "/advisors/me/nav",
     "/advisors/me/account_contacts", "/advisors/me/account_proposals",
     "/advisors/me/open_positions", "/advisors/read",
@@ -36,6 +40,7 @@ READS = PUBLIC_READS | {
     "/document_review_emails/read", "/document_review_messages/read", "/document_review_responsibles/read",
     "/fee_template_requests/read", "/flagged_deposits/read", "/flagged_deposits/reviews", "/advisor_changes/read",
     "/risk_profiles/list", "/risk_profiles/read", "/investment_proposals/read",
+    "/investment_proposals/portfolio", "/commission_overrides/read", "/commission_overrides/history",
     "/reporting/tasks_review", "/reporting/pending_tasks", "/reporting/registration_tasks",
     "/reporting/compliance_tasks", "/trade_tickets/list", "/trade_tickets/read",
     "/reporting/rtd", "/reporting/ust_bonds", "/reporting/stocks", "/reporting/etfs",
@@ -45,6 +50,9 @@ READS = PUBLIC_READS | {
     "/reporting/brokerage_commissions", "/reporting/management_commissions",
     "/reporting/ending_balances_from_statements", "/reporting/ibkr_details",
     "/reporting/ibkr_statement_summary", "/reporting/ibkr_statement_transactions",
+    "/reporting/account_performance", "/reporting/accounting_statements",
+    "/reporting/accounting_statements/accounts", "/reporting/accounting_statements/detail",
+    "/reporting/sls_outreach/<account_id>", "/reporting/trade_confirmations",
     "/users/read",
 }
 MAX_INLINE = 256 * 1024
@@ -150,6 +158,13 @@ def catalog():
     trades = table.routes.get(("GET", "/reporting/trades"))
     if trades is not None:
         trades["usage_notes"] = TRADE_GUIDANCE
+    history = table.routes.get(("GET", "/commission_overrides/history"))
+    if history is not None:
+        history["usage_notes"] = "account is required; follow next_before_version using before_version to read older revisions. Visibility follows the signed-in user's permissions."
+    for path in ("/reporting/accounting_statements", "/reporting/accounting_statements/accounts"):
+        operation = table.routes.get(("GET", path))
+        if operation is not None:
+            operation["usage_notes"] = "The refresh parameter is unavailable in this read-only connector."
     return table.routes
 
 
@@ -344,6 +359,8 @@ def call_tool(name, args, routes):
         raise BridgeError("This endpoint is unavailable in the read-only AGM connector. Use find_endpoints.")
     if name == "describe_endpoint":
         return operation
+    if operation["path"] in {"/reporting/accounting_statements", "/reporting/accounting_statements/accounts"} and "refresh" in args.get("query", {}):
+        raise BridgeError("Cache refresh is unavailable in the read-only AGM connector.")
     path = render_path(operation["path"], args.get("path_parameters", {}))
     query = query_string(args.get("query", {}))
     with send("GET", path, query, authorized=path not in PUBLIC_READS) as response:

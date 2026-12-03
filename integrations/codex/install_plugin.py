@@ -46,7 +46,7 @@ def main():
     servers.update(config["mcpServers"])
     write_json(mcp_path, existing)
     manifest["mcpServers"] = "./.mcp.json"
-    if manifest.get("version") in {"0.1.4", "0.1.5", "0.2.0", "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6", "0.3.7", VERSION}:
+    if manifest.get("version") in {"0.1.4", "0.1.5", "0.2.0", "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6", "0.3.7", "0.3.8", VERSION}:
         manifest["version"] = VERSION
     interface = manifest.get("interface", {})
     old_note = " Includes the AGM API connector for documented routes using your AGM account."
