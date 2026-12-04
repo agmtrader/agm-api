@@ -108,11 +108,13 @@ jobs:
           server_port: 465
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "Daily IBKR Agreements COMPLETED"
-          to: cr@agmtechnology.com,as@agmtechnology.com
+          subject: "✅ Agreements workflow succeeded"
+          to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
           body: |
-            ${{ needs.prepare.outputs.summary }}
+            Run summary:
+
+            ${{ needs.prepare.outputs.summary || 'Result: No workflow summary was produced. Review the workflow run for details.' }}
 
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
             Check broker acceptance before replaying a failed or interrupted submission.
@@ -129,11 +131,13 @@ jobs:
           server_port: 465
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "Daily IBKR Agreements FAILED"
-          to: cr@agmtechnology.com,as@agmtechnology.com
+          subject: "❌ Agreements workflow failed"
+          to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
           body: |
-            ${{ needs.prepare.outputs.summary }}
+            Run summary:
+
+            ${{ needs.prepare.outputs.summary || 'Result: No workflow summary was produced. Review the workflow run for details.' }}
 
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
             Check broker acceptance before replaying a failed or interrupted submission.

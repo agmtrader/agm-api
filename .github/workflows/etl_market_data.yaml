@@ -67,14 +67,14 @@ jobs:
           server_port: 465
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "✅ Market Data ETL Pipeline SUCCEEDED"
-          to: cr@agmtechnology.com,as@agmtechnology.com
+          subject: "✅ Market Data workflow succeeded"
+          to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
           body: |
-            The Market Data ETL Pipeline completed successfully.
+            Run summary:
 
-            ${{ needs.etl.outputs.summary }}
-          
+            ${{ needs.etl.outputs.summary || format('Result: No workflow summary was produced. Run: {0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+
   notify-failure:
     needs: etl
     if: ${{ failure() }}
@@ -87,10 +87,10 @@ jobs:
           server_port: 465
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "🚨 Market Data ETL Pipeline FAILED"
-          to: cr@agmtechnology.com,as@agmtechnology.com
+          subject: "❌ Market Data workflow failed"
+          to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
           body: |
-            The Market Data ETL Pipeline failed.
+            Run summary:
 
-            ${{ needs.etl.outputs.summary }}
+            ${{ needs.etl.outputs.summary || format('Result: No workflow summary was produced. Run: {0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}

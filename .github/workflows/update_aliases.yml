@@ -101,16 +101,15 @@ jobs:
           server_port: 465
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "✅ Alias Update Workflow COMPLETED"
-          to: cr@agmtechnology.com,as@agmtechnology.com
+          subject: "${{ needs.update-aliases.outputs.errors > 0 && '⚠️ Alias workflow succeeded partially' || '✅ Alias workflow succeeded' }}"
+          to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
           body: |
-            The alias update run completed. Check the Errors count and account details below.
+            Run summary:
 
-            Below is the run summary:
+            ${{ needs.update-aliases.outputs.summary || 'Result: No workflow summary was produced. Review the workflow run for details.' }}
 
-            ${{ needs.update-aliases.outputs.summary }}
-            
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
   notify-failure:
     needs: update-aliases
@@ -124,10 +123,12 @@ jobs:
           server_port: 465
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "🚨 Alias Update Workflow FAILED"
-          to: cr@agmtechnology.com,as@agmtechnology.com
+          subject: "❌ Alias workflow failed"
+          to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
           body: |
-            The alias update run completed with errors. The full run summary follows:
+            Run summary:
 
-            ${{ needs.update-aliases.outputs.summary }}
+            ${{ needs.update-aliases.outputs.summary || 'Result: No workflow summary was produced. Review the workflow run for details.' }}
+
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

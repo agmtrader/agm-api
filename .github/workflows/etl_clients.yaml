@@ -70,14 +70,14 @@ jobs:
           server_port: 465
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "${{ needs.etl.outputs.operational_status == 'completed_with_errors' && '⚠️ Clients ETL Pipeline COMPLETED WITH ERRORS' || '✅ Clients ETL Pipeline SUCCEEDED' }}"
-          to: cr@agmtechnology.com,as@agmtechnology.com
+          subject: "${{ needs.etl.outputs.operational_status == 'completed_with_errors' && '⚠️ Clients workflow succeeded partially' || '✅ Clients workflow succeeded' }}"
+          to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
           body: |
-            The clients job completed all stages. Any file or account errors and retained stale data are listed in the summary below.
+            Run summary:
 
-            ${{ needs.etl.outputs.summary }}
-          
+            ${{ needs.etl.outputs.summary || format('Result: No workflow summary was produced. Run: {0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+
   notify-failure:
     needs: etl
     if: ${{ failure() }}
@@ -90,10 +90,10 @@ jobs:
           server_port: 465
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "🚨 Clients ETL Pipeline FAILED"
-          to: cr@agmtechnology.com,as@agmtechnology.com
+          subject: "❌ Clients workflow failed"
+          to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
           body: |
-            The Clients ETL Pipeline failed.
+            Run summary:
 
-            ${{ needs.etl.outputs.summary }}
+            ${{ needs.etl.outputs.summary || format('Result: No workflow summary was produced. Run: {0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
