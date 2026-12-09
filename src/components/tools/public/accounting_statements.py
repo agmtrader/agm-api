@@ -127,6 +127,10 @@ def load_registry(*, fresh=False):
         raise ServiceError('Concurrent account edits conflict. Accounting account history requires review; no revision was silently discarded.', 409)
     result = tips[0] if tips else {'revision': 'seed', 'accounts': json.loads(SEED.read_text())}
     validate_accounts(result['accounts'])
+    for account in result['accounts']:
+        # Older Drive revisions stored a CSV-only bank requirement.
+        if account['institution'] != 'IBKR':
+            account['required_formats'] = ['pdf', 'transaction']
     return result
 
 
@@ -159,8 +163,9 @@ def validate_accounts(accounts):
             raise ServiceError('The supported bank statement formats are USD. Other currencies require a verified adapter.', 400)
         if not isinstance(a.get('owner'), str) or not a['owner'].strip() or len(a['owner']) > 250:
             raise ServiceError('The accounting account owner is required.', 400)
-        if a.get('required_formats') != ['pdf', 'csv']:
-            raise ServiceError('Cris requires monthly PDF and raw CSV backups.', 400)
+        formats = a.get('required_formats')
+        if not (formats == ['pdf', 'csv'] or a['institution'] != 'IBKR' and formats == ['pdf', 'transaction']):
+            raise ServiceError('Monthly backups require a PDF and an original transaction export. IBKR requires CSV.', 400)
         selections = a.get('source_selections', {})
         additional = a.get('additional_folder_ids', [])
         if not isinstance(additional, list) or len(additional) > 10 or any(not isinstance(f, str) or not re.fullmatch(r'[A-Za-z0-9_-]{10,100}', f) for f in additional):
@@ -212,6 +217,8 @@ def save_registry(accounts, revision, actor):
             for folder in set(extra) - set(prior.get(a['account'], {}).get('additional_folder_ids', [])):
                 if not _managed_folder(folder):
                     raise ServiceError('Historical folders must belong to Cris’s statement Drive roots.', 400)
+            # Keep saved revisions readable by older API versions during a rollback.
+            a['required_formats'] = ['pdf', 'csv']
         snapshot = dict(revision=uuid.uuid4().hex, parent_revision=revision, accounts=accounts,
                         actor=str(actor), recorded_at=datetime.now(timezone.utc).isoformat())
         data = json.dumps(snapshot, ensure_ascii=False).encode()
@@ -368,6 +375,10 @@ def _pick(candidates, selection):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _monthly_original(source):
+    return source.get('original') and source.get('monthly')
+
+
 def _expected(account, year, month, today):
     start = date(year, month, 1)
     end = date(year, month, calendar.monthrange(year, month)[1])
@@ -388,16 +399,21 @@ def _month_row(account, year, month, sources, warnings, today):
     expected, reason = _expected(account, year, month, today)
     choices = account.get('source_selections', {}).get(f'{year}-{month:02}', {})
     pdf = _pick(sources['pdf'], choices.get('pdf'))
-    csv = _pick(sources['csv'], choices.get('raw'))
-    raw = csv or _pick(sources['alternative_raw'], choices.get('raw'))
+    csvs = sources['csv']
+    workbooks = sources['alternative_raw'] if account['institution'] != 'IBKR' else []
+    # Keep the usual CSV preference when both formats meet the requirement.
+    # A complete workbook takes precedence over a multi-month CSV.
+    preferred_raw = ([f for f in csvs if _monthly_original(f)] or
+                     [f for f in workbooks if _monthly_original(f)] or csvs or workbooks)
+    raw = _pick(csvs + workbooks if choices.get('raw') else preferred_raw, choices.get('raw'))
     errors = list(warnings)
     if account.get('identity_review_required'):
         errors.append(account.get('identity_note', 'Account identity requires confirmation.'))
     if choices.get('pdf') and not pdf or choices.get('raw') and not raw:
         errors.append('The selected source no longer exists in this account/month.')
-    if len(sources['pdf']) > 1 and not pdf or len(sources['csv']) > 1 and not csv:
+    if len(sources['pdf']) > 1 and not pdf or len(preferred_raw) > 1 and not raw:
         errors.append('Duplicate originals require an explicit source selection.')
-    backed_up = bool(pdf and pdf.get('original') and csv and csv.get('original') and csv.get('monthly') and not errors)
+    backed_up = bool(pdf and pdf.get('original') and raw and _monthly_original(raw) and not errors)
     status = 'not_due' if expected is False else 'configuration_required' if expected is None else 'source_exception' if errors else 'missing_files' if not backed_up else 'pending'
     return dict(account=account['account'], institution=account['institution'], year=year, month=month,
                 currency=account['currency'], eom=f'{year}-{month:02}-{calendar.monthrange(year, month)[1]:02}',
@@ -502,8 +518,12 @@ def analyze_month(account_id, year, month):
             raw = row['selected_raw']
             if not raw:
                 raise StatementError('An unambiguous transaction original is required for reconciliation.')
-            tx = summary.pop('transactions') if a['institution'] == 'IBKR' else parse_bank_transactions(source_bytes(raw), a, raw.get('source_format') or raw['name'].rsplit('.', 1)[-1].lower())
-            tx = [t for t in tx if t['posted_date'][:7] == f'{year}-{month:02}']
+            raw_format = raw.get('source_format') or raw['name'].rsplit('.', 1)[-1].lower()
+            tx = summary.pop('transactions') if a['institution'] == 'IBKR' else parse_bank_transactions(source_bytes(raw), a, raw_format)
+            month_transactions = [t for t in tx if t['posted_date'][:7] == f'{year}-{month:02}']
+            if raw_format in {'xls', 'xlsx'} and raw.get('monthly') and len(month_transactions) != len(tx):
+                raise StatementError('The workbook contains transactions outside the selected month.')
+            tx = month_transactions
             for item in tx:
                 item.update(account=account_id, eom=row['eom'], currency=summary['currency'])
             result = reconcile(summary, tx)
@@ -601,6 +621,8 @@ def upload_original(account_id, year, month, original_name, encoded, actor):
     ext = Path(original_name).suffix.lower().lstrip('.')
     if ext not in {'pdf', 'csv', 'xls', 'xlsx'} or not isinstance(encoded, str) or len(encoded) > MAX_FILE * 4 // 3 + 4:
         raise ServiceError('Upload an original PDF, CSV, XLS or XLSX no larger than 25 MB.', 400)
+    if a['institution'] == 'IBKR' and ext not in {'pdf', 'csv'}:
+        raise ServiceError('Upload an original IBKR PDF or CSV.', 400)
     try:
         content = base64.b64decode(encoded, validate=True)
     except (ValueError, binascii.Error):

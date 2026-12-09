@@ -144,7 +144,10 @@ def parse_bank_transactions(content, account, extension='csv'):
     institution = account['institution']
     if extension in {'xls', 'xlsx'}:
         import pandas as pd
-        table = pd.read_excel(io.BytesIO(content), header=None).fillna('')
+        try:
+            table = pd.read_excel(io.BytesIO(content), header=None).fillna('')
+        except Exception as exc:
+            raise StatementError('The transaction workbook could not be read.') from exc
         rows = [[str(x).strip() for x in r] for r in table.values.tolist()]
     else:
         text = decode_csv(content)
