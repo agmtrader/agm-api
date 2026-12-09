@@ -5,7 +5,7 @@ import hashlib
 import io
 import re
 from collections import defaultdict
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 from zoneinfo import ZoneInfo
 
@@ -17,6 +17,7 @@ from src.utils.exception import ServiceError
 
 RESOURCES_FOLDER = '18Gtm0jl1HRfb1B_3iGidp9uPvM5ZYhOF'
 SOURCE_NAME = 'ibkr_client_fees.csv'
+ARCHIVE_FOLDER = '1OnSEo8B2VUF5u-VkhtzZVIzx6ABe_YB7'
 TIMEZONE = ZoneInfo('America/Costa_Rica')
 
 
@@ -165,21 +166,50 @@ def _build_monthly_report(fees, overrides, source, now, privileged, month):
                 summary=[{key: str(value) if isinstance(value, Decimal) else value for key, value in group.items() if privileged or key != 'house'} for _, group in sorted(summary.items())])
 
 
+def _select_source(drive, start, today):
+    """Select one cumulative extract; never concatenate overlapping backups."""
+    if start == today.replace(day=1):
+        matches = [item for item in drive.get_files_in_folder(RESOURCES_FOLDER, include_report_metadata=True)
+                   if item['name'] == SOURCE_NAME]
+        provenance = dict(kind='current', extract_start=None, extract_end=None)
+    else:
+        candidates = []
+        following_month = start.replace(day=calendar.monthrange(start.year, start.month)[1]) + timedelta(days=1)
+        for item in drive.get_files_in_folder(ARCHIVE_FOLDER, include_report_metadata=True):
+            match = re.fullmatch(r'732383_(\d{8})_(\d{8})\.csv', item['name'])
+            if not match:
+                continue
+            try:
+                named_start, end = (datetime.strptime(value, '%Y%m%d').date() for value in match.groups())
+            except ValueError:
+                continue
+            # The ETL labels the first extract after rollover with the new
+            # month's first day and the previous month's last business day.
+            # Its end date identifies the archived month, including that case.
+            if end.replace(day=1) == start and named_start in (start, following_month):
+                candidates.append((end, item.get('modifiedTime') or '', item))
+        if not candidates:
+            raise ServiceError(f'No Client Fees archive is available for {start:%Y-%m}.', 503)
+        latest = max((end, published) for end, published, _ in candidates)
+        matches = [item for end, published, item in candidates if (end, published) == latest]
+        provenance = dict(kind='archive', extract_start=start.isoformat(), extract_end=latest[0].isoformat())
+    if len(matches) != 1 or (matches[0].get('capabilities') or {}).get('canDownload') is False:
+        raise ServiceError('Client Fees source is duplicated, ambiguous or unavailable.', 503)
+    return matches[0], provenance
+
+
 def generate_monthly_report(month=None):
     user, _ = _principal()
     now = datetime.now(TIMEZONE)
-    _period(month, now.date())
+    start, end = _period(month, now.date())
     # Authentication is checked before accessing either financial source.
     from src.utils.connectors.drive import GoogleDrive
     drive = GoogleDrive()
-    matches = [item for item in drive.get_files_in_folder(RESOURCES_FOLDER, include_report_metadata=True) if item['name'] == SOURCE_NAME]
-    if len(matches) != 1 or (matches[0].get('capabilities') or {}).get('canDownload') is False:
-        raise ServiceError('Client Fees snapshot is missing, duplicated or unavailable.', 503)
-    source = matches[0]
+    source, provenance = _select_source(drive, start, now.date())
     raw = drive.download_file(source['id'], parse=False)
     # Avoid combining bytes and publication metadata from different versions.
     after = drive.get_file_info_by_id(source['id'])
-    if any(source.get(key) != after.get(key) for key in ('modifiedTime', 'size')):
+    if any(source.get(key) != after.get(key) for key in ('name', 'modifiedTime', 'size')):
         raise ServiceError('Client Fees changed during generation. Generate the report again.', 409)
     try:
         content = raw.decode('utf-8-sig')
@@ -195,5 +225,8 @@ def generate_monthly_report(month=None):
         return {row['account']: dict(row) for row in session.execute(text('SELECT account, advisor, allocations, version FROM public.management_commission_overrides ORDER BY account')).mappings()}
 
     privileged = str(user.get('email') or '').strip().lower() in HOUSE_VIEWER_EMAILS
-    metadata = dict(name=SOURCE_NAME, query='732383', modified_at=source.get('modifiedTime'), version=source.get('version'), sha256=hashlib.sha256(raw).hexdigest())
-    return build_monthly_report(list(reader), configurations(), metadata, now, privileged, month)
+    metadata = dict(name=source['name'], query='732383', modified_at=source.get('modifiedTime'), version=source.get('version'), sha256=hashlib.sha256(raw).hexdigest(), **provenance)
+    report = build_monthly_report(list(reader), configurations(), metadata, now, privileged, month)
+    if provenance['extract_end'] and date.fromisoformat(provenance['extract_end']) < end:
+        report['warnings'].insert(0, f"The latest archived extract ends {provenance['extract_end']}, before the selected month ends. This preview may not cover the entire month.")
+    return report

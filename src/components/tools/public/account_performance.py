@@ -132,7 +132,25 @@ def select_sources(nav_files, flow_files, start, end):
             first, last, file = next(iter(winners.values()))
             flows.append(_source(file, first, last))
         cursor = month_end + timedelta(days=1)
+    source_issues = []
+    # The current day has no completed end-of-day export yet.
+    expected_end = min(end, datetime.now(ZoneInfo('America/Costa_Rica')).date() - timedelta(days=1))
+    if effective_end < expected_end:
+        source_issues.append({'source': 'nav', 'label': 'Account values (NAV)',
+                              'as_of': effective_end.isoformat(),
+                              'reason': f'No newer NAV backup is available through {expected_end.isoformat()}. The export failure reason is not included in the source files.'})
+    if not opening_is_recent:
+        source_issues.append({'source': 'opening_nav', 'label': 'Opening account values',
+                              'as_of': opening['end'] if opening else None,
+                              'reason': 'No opening NAV backup is available within seven days of the start date.'})
+    if missing:
+        overlapping = [last for first, last, _ in flow_candidates if first <= effective_end and last >= effective_start]
+        latest = max(overlapping).isoformat() if overlapping else None
+        source_issues.append({'source': 'cash_flows', 'label': 'Deposits and withdrawals',
+                              'as_of': latest,
+                              'reason': f'No cash-flow backup covers the full period through {effective_end.isoformat()} (incomplete months: {", ".join(missing)}). The export failure reason is not included in the source files.'})
     return {'opening': opening, 'closing': closing, 'flows': flows, 'missing_flow_months': missing,
+            'source_issues': source_issues,
             'effective_start': effective_start.isoformat(), 'effective_end': effective_end.isoformat()}
 
 
@@ -260,7 +278,7 @@ def get_account_performance(start_date=None, end_date=None):
     try:
         if any(value and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value) for value in (start_date, end_date)):
             raise ValueError('Invalid date format')
-        start = date.fromisoformat(start_date) if start_date else date(today.year, 1, 1)
+        start = date.fromisoformat(start_date) if start_date else today.replace(day=1)
         end = date.fromisoformat(end_date) if end_date else today
         if start <= date.min or start > end or end > today:
             raise ValueError('Invalid period')
