@@ -20,6 +20,7 @@ from src.utils.report_reads import read_report_files
 from src.utils.position_quotes import enrich_position_quotes
 from src.utils.lazy_client import LazyClient
 from src.utils.ibkr_compliance import compliance_report_view
+from src.components.tools.public.commission_history import read_commission_history
 
 logger.announcement('Initializing Reporting Service', type='info')
 Drive = LazyClient(GoogleDrive)
@@ -912,31 +913,15 @@ HARDCODED BACKUPS
 
 @handle_exception
 def get_brokerage_commissions():
-    """
-    Get the brokerage commissions report.
-    
-    :return: Response object with brokerage commissions report or error message
-    """
-    brokerage_commissions_root_folder_id = '1s1s6p0tcr3uw-AyHoVO68wDne586ukkY'
-    files = Drive.get_files_in_folder(brokerage_commissions_root_folder_id)
-    most_recent_file = Drive.get_most_recent_file(files)
-    brokerage_commissions = Drive.download_file(file_id=most_recent_file['id'], parse=True)
-    brokerage_commissions = _extract_named_sheet_rows(brokerage_commissions, 'brokerage')
+    """Read verified brokerage history from Supabase in the original format."""
+    brokerage_commissions = read_commission_history('brokerage')
     logger.info(f'Brokerage commissions report loaded with {len(brokerage_commissions)} rows')
     return _stringify_dict_keys(brokerage_commissions)
 
 @handle_exception
 def get_management_commissions():
-    """
-    Get the management commissions report.
-    
-    :return: Response object with management commissions report or error message
-    """
-    management_commissions_root_folder_id = '1J4M5ppbt0CZzgQ88woKmuoRunLxgdQ-I'
-    files = Drive.get_files_in_folder(management_commissions_root_folder_id)
-    most_recent_file = Drive.get_most_recent_file(files)
-    management_commissions = Drive.download_file(file_id=most_recent_file['id'], parse=True)
-    management_commissions = _extract_named_sheet_rows(management_commissions, 'management commissions')
+    """Read verified management history from Supabase in the original format."""
+    management_commissions = read_commission_history('management')
     logger.info(f'Management commissions report loaded with {len(management_commissions)} rows')
     return _stringify_dict_keys(management_commissions)
 

@@ -207,3 +207,4 @@ cython_debug/
 # Reviewed schema and owner-supplied initial commission allocations.
 !operations/management_commission_overrides.sql
 !operations/management_commission_overrides_seed.sql
+!operations/commission_history.sql

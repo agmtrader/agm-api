@@ -12,6 +12,7 @@ from src.components.clients.accounts import get_registration_tasks, get_login_me
 from src.components.clients.accounts import send_demo_account_email
 from src.components.clients import external_transfers
 from src.utils.exception import ServiceError
+from src.utils.account_alias import validate_account_alias
 
 from src.utils.response import format_response
 
@@ -31,8 +32,7 @@ def update_alias_route():
         UUID(account_id.strip())
     except ValueError:
         raise ServiceError('Invalid account ID.', 400)
-    if not isinstance(alias, str) or not alias.strip() or len(alias.strip()) > 80:
-        raise ServiceError('Alias must be between 1 and 80 characters.', 400)
+    alias = validate_account_alias(alias)
     accounts = read_accounts(query={'id': account_id.strip()})
     if len(accounts) != 1:
         raise ServiceError('Account not found.', 404)
@@ -41,7 +41,7 @@ def update_alias_route():
     master = account.get('master_account')
     if not number or master not in ('I6413690', 'F10740574'):
         raise ServiceError('A supported master account and IBKR account number are required.', 409)
-    update_account_alias(account_id=number, new_alias=alias.strip(), master_account=master)
+    update_account_alias(account_id=number, new_alias=alias, master_account=master)
     return {'status': 'submitted', 'message': 'Verify the alias in IBKR before submitting another change.'}
 
 @bp.route('/comments', methods=['GET'])

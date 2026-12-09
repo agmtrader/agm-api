@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Table, MetaData
+from sqlalchemy import create_engine, Table, MetaData, UniqueConstraint
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.exc import SQLAlchemyError, TimeoutError as PoolTimeout, OperationalError, InterfaceError
 from sqlalchemy.orm import Session
@@ -101,9 +101,17 @@ class DatabaseManager:
         # Get primary keys and foreign keys from database
         db_pk_columns = set(inspector.get_pk_constraint(table_name)['constrained_columns'])
         db_foreign_keys = {fk['constrained_columns'][0]: fk for fk in inspector.get_foreign_keys(table_name)}
-        db_unique_constraints = []
-        for constraint in inspector.get_unique_constraints(table_name):
-            db_unique_constraints.extend(constraint['column_names'])
+        db_unique_constraints = {
+            tuple(sorted(constraint['column_names']))
+            for constraint in inspector.get_unique_constraints(table_name)
+        }
+        model_unique_constraints = {
+            tuple(sorted(column.name for column in constraint.columns))
+            for constraint in self.base.metadata.tables[table_name].constraints
+            if isinstance(constraint, UniqueConstraint)
+        }
+        if db_unique_constraints != model_unique_constraints:
+            raise Exception(f"Table '{table_name}': Unique constraint mismatch. DB: {sorted(db_unique_constraints)}, Model: {sorted(model_unique_constraints)}")
         
         # Validate each column's detailed properties
         for col_name in set(db_columns.keys()) & set(model_columns.keys()):
@@ -145,13 +153,6 @@ class DatabaseManager:
                 if db_ref_table != model_ref_table or db_ref_column != model_ref_column:
                     logger.error(f"Table '{table_name}', column '{col_name}': Foreign key reference mismatch. DB: {db_ref_table}.{db_ref_column}, Model: {model_ref_table}.{model_ref_column}")
                     raise Exception(f"Table '{table_name}', column '{col_name}': Foreign key reference mismatch")
-            
-            # Check unique constraint consistency
-            has_db_unique = col_name in db_unique_constraints
-            has_model_unique = model_col.unique or False
-            if has_db_unique != has_model_unique:
-                logger.error(f"Table '{table_name}', column '{col_name}': Unique constraint mismatch. DB: {has_db_unique}, Model: {has_model_unique}")
-                raise Exception(f"Table '{table_name}', column '{col_name}': Unique constraint mismatch")
             
             # Check data type consistency (basic check)
             db_type_str = str(db_col['type']).upper()

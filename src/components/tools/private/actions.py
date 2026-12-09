@@ -16,6 +16,7 @@ from src.utils.connectors.supabase import db
 import pandas as pd
 from src.utils.logger import logger
 from src.utils.error_diagnostics import safe_alias_response
+from src.utils.account_alias import ACCOUNT_ALIAS_MAX_LENGTH
 from src.utils.connectors.gmail import GmailConnector
 
 
@@ -533,17 +534,25 @@ def update_account_aliases():
         old_alias = account.get('old_alias')
         master_account = str(account.get('master_account') or '').strip().upper()
 
-        if not title or master_account not in ('I6413690', 'F10740574') or len(f"{account_id} {title}") > 80:
+        if not title or master_account not in ('I6413690', 'F10740574'):
             skipped_accounts.append({
                 'account_id': account_id or None,
                 'old_alias': old_alias,
                 'master_account': master_account,
-                'reason': 'Missing title, unsupported master account, or alias exceeds 80 characters'
+                'reason': 'Missing title or unsupported master account'
             })
             logger.warning(f"Skipping alias update for account_id={account_id!r} title={title!r}")
             continue
 
         new_alias = f"{account_id} {title}"
+        if len(new_alias) > ACCOUNT_ALIAS_MAX_LENGTH:
+            skipped_accounts.append({
+                'account_id': account_id,
+                'old_alias': old_alias,
+                'master_account': master_account,
+                'reason': f'Generated alias exceeds {ACCOUNT_ALIAS_MAX_LENGTH} characters; enter a shorter alias manually',
+            })
+            continue
         try:
             ibkr_response = update_account_alias(
                 account_id=account_id,

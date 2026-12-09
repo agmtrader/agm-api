@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 from src.utils.managers.secret_manager import get_secret
 from src.utils.exception import handle_exception, ServiceError
+from src.utils.account_alias import validate_account_alias
 from src.utils.logger import logger
 from src.utils.ibkr_errors import raise_ibkr_response_error
 from src.utils.error_diagnostics import safe_alias_response, safe_diagnostic_text, safe_upstream_details
@@ -580,6 +581,7 @@ class IBKRWebAPI:
         Returns:
             dict: API response after updating the alias.
         """
+        new_alias = validate_account_alias(new_alias)
         original_creds = (self.CLIENT_ID, self.KEY_ID, self.CLIENT_PRIVATE_KEY)
         try:
             original_creds = self._apply_credentials(master_account)

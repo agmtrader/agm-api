@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, Date, Index, BigInteger, Boolean, ForeignKey, Text, create_engine, Column, Integer, BIGINT, Numeric, Identity, func
+from sqlalchemy import CheckConstraint, Computed, Date, Index, BigInteger, Boolean, ForeignKey, Text, UniqueConstraint, create_engine, Column, Integer, BIGINT, Numeric, Identity, func
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY, TIMESTAMP
 import uuid
@@ -484,6 +484,43 @@ class Supabase:
                 Index('management_commission_override_history_account_version', 'account', 'version', unique=True),
             )
 
+        class CommissionHistoryImport(self.Base):
+            __tablename__ = 'commission_history_imports'
+            id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+            commission_type = Column(Text, nullable=False, unique=True)
+            source_file_id = Column(Text, nullable=False)
+            source_file_name = Column(Text, nullable=False)
+            source_sheet = Column(Text, nullable=False)
+            source_file_sha256 = Column(Text, nullable=False)
+            source_version = Column(Text, nullable=False)
+            source_modified_at = Column(TIMESTAMP(timezone=True), nullable=False)
+            source_size = Column(BigInteger, nullable=False)
+            source_columns = Column(JSONB, nullable=False)
+            expected_rows = Column(Integer, nullable=False)
+            expected_rows_sha256 = Column(Text, nullable=False)
+            expected_amount = Column(Numeric, nullable=False)
+            state = Column(Text, nullable=False)
+            imported_at = Column(TIMESTAMP(timezone=True), nullable=False)
+            imported_by = Column(Text, nullable=False)
+            authorization_note = Column(Text, nullable=False)
+            verified_at = Column(TIMESTAMP(timezone=True), nullable=True)
+            verification = Column(JSONB, nullable=True)
+            __table_args__ = (UniqueConstraint('source_file_id', 'source_sheet', 'source_file_sha256'),)
+
+        class CommissionHistoryRow(self.Base):
+            __tablename__ = 'commission_history_rows'
+            import_id = Column(UUID(as_uuid=True), ForeignKey('commission_history_imports.id'), primary_key=True, nullable=False)
+            source_row_number = Column(Integer, primary_key=True, nullable=False)
+            source_payload_text = Column(Text, nullable=False)
+            source_payload = Column(JSONB, nullable=False)
+            row_sha256 = Column(Text, Computed("encode(extensions.digest(source_payload_text, 'sha256'), 'hex')", persisted=True), nullable=True)
+            close_date = Column(Date, nullable=False)
+            account = Column(Text, nullable=False)
+            advisor = Column(Text, nullable=False)
+            beneficiary = Column(Text, nullable=False)
+            amount = Column(Numeric, nullable=False)
+            currency = Column(Text, nullable=True)
+
         class RiskProfile(self.Base):
             __tablename__ = 'risk_profile'
             id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -563,6 +600,8 @@ class Supabase:
         self.ManagementTypeRequest = ManagementTypeRequest
         self.ManagementCommissionOverride = ManagementCommissionOverride
         self.ManagementCommissionOverrideHistory = ManagementCommissionOverrideHistory
+        self.CommissionHistoryImport = CommissionHistoryImport
+        self.CommissionHistoryRow = CommissionHistoryRow
         self.RiskProfile = RiskProfile    
         self.TradeTicket = TradeTicket
         self.TransactionMonitoringAlert = TransactionMonitoringAlert
