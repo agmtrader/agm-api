@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 70
     outputs:
-      summary: ${{ steps.summary.outputs.summary }}
+      notification: ${{ steps.summary.outputs.notification }}
       operational_status: ${{ steps.summary.outputs.operational_status }}
     steps:
       - uses: actions/checkout@v4
@@ -58,42 +58,33 @@ jobs:
         run: |
           python3 .github/scripts/clients_etl_summary.py
 
-  notify-success:
+  notify:
     needs: etl
-    if: ${{ success() }}
+    if: ${{ success() || failure() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Send success email
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Render Clients ETL email
+        env:
+          NOTIFICATION: ${{ needs.etl.outputs.notification }}
+          WORKFLOW_RESULT: ${{ needs.etl.result }}
+          OPERATIONAL_STATUS: ${{ needs.etl.outputs.operational_status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 .github/scripts/clients_etl_email.py
+      - name: Send Clients ETL email
         uses: dawidd6/action-send-mail@v3
         with:
           server_address: smtp.gmail.com
           server_port: 465
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "${{ needs.etl.outputs.operational_status == 'completed_with_errors' && '⚠️ Clients workflow succeeded partially' || '✅ Clients workflow succeeded' }}"
+          subject: >-
+            ${{ needs.etl.result == 'failure' && '❌ Clients workflow failed'
+            || needs.etl.outputs.operational_status == 'completed_with_errors' && '⚠️ Clients workflow succeeded partially'
+            || '✅ Clients workflow succeeded' }}
           to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
-          body: |
-            Run summary:
-
-            ${{ needs.etl.outputs.summary || format('Result: No workflow summary was produced. Run: {0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
-
-  notify-failure:
-    needs: etl
-    if: ${{ failure() }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Send failure email
-        uses: dawidd6/action-send-mail@v3
-        with:
-          server_address: smtp.gmail.com
-          server_port: 465
-          username: ${{ secrets.EMAIL_USERNAME }}
-          password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "❌ Clients workflow failed"
-          to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
-          from: aa@agmtechnology.com
-          body: |
-            Run summary:
-
-            ${{ needs.etl.outputs.summary || format('Result: No workflow summary was produced. Run: {0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          body: file://${{ runner.temp }}/clients-etl-email.txt
+          html_body: file://${{ runner.temp }}/clients-etl-email.html

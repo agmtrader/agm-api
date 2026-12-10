@@ -3,7 +3,6 @@ from collections import Counter, defaultdict
 import json
 import os
 from pathlib import Path
-import uuid
 import re
 
 
@@ -20,6 +19,9 @@ ACCOUNT_EXCLUSIONS = {
     'unsupported_master_account': 'unsupported parent / STL access deferred',
     'dual_credential_denied': 'HTTP 403 under both configured credentials',
 }
+OPERATIONAL_RESULTS = ('success', 'completed_with_errors', 'completed_with_accepted_coverage_gaps')
+PIPELINE_STAGES = ('extract', 'backup', 'transform')
+COVERAGE_SOURCES = ('account_details', 'pending_tasks', 'registration_tasks', 'compliance_tasks')
 
 
 def text(value):
@@ -84,10 +86,14 @@ def failures(stage, name, key):
     return details
 
 
+def execution_id(payload, execution):
+    return (payload.get('run_id') or execution.get('metadata', {}).get('name')
+            or os.environ.get('CLIENTS_ETL_EXECUTION'))
+
+
 def render(payload, execution):
     execution_status = execution.get('status', {})
-    run_id = (payload.get('run_id') or execution.get('metadata', {}).get('name')
-              or os.environ.get('CLIENTS_ETL_EXECUTION'))
+    run_id = execution_id(payload, execution)
     workflow = (f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}'
                 f'/actions/runs/{os.environ["GITHUB_RUN_ID"]}')
     lines = [f'Workflow run: {workflow}',
@@ -221,17 +227,50 @@ def load(path):
         return {}
 
 
+def notification_data(payload, execution):
+    """Allow only run metadata, known states, and aggregate counts into the email job."""
+    overview = payload.get('overview') or {}
+    steps = {step.get('name'): step for step in overview.get('extract', {}).get('steps', [])}
+
+    def snapshot(source, keys):
+        stats = source.get('summary', {})
+        state = source.get('status')
+        return {
+            'status': state if state in ('success', 'partial', 'failed', 'skipped') else 'unknown',
+            **{key: stats[key] for key in keys if type(stats.get(key)) is int},
+        }
+
+    completed = execution.get('status', {}).get('completionTime')
+    run_id = execution_id(payload, execution)
+    return {
+        'overview_available': bool(payload),
+        'completed': completed if isinstance(completed, str) and re.fullmatch(
+            r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})', completed
+        ) else None,
+        'execution': run_id if isinstance(run_id, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', run_id) else None,
+        'stages': {
+            name: snapshot(overview.get(name, {}), ('successful', 'skipped', 'failed'))
+            for name in PIPELINE_STAGES
+        },
+        'coverage': {
+            name: snapshot(steps.get(name, {}), ('successful', 'failed', 'retained_stale', 'unavailable', 'skipped'))
+            for name in COVERAGE_SOURCES
+        },
+        'manual_failures': sum(item.get('status') == 'failed' for item in payload.get('manual_inputs', [])),
+        'fallback_warnings': len(payload.get('warnings', [])),
+    }
+
+
 def main():
     temp = Path(os.environ['RUNNER_TEMP'])
     payload = load(temp / 'overview.json')
-    summary = render(payload, load(temp / 'execution.json'))
+    execution = load(temp / 'execution.json')
+    summary = render(payload, execution)
     (temp / 'clients-etl-summary.txt').write_text(summary + '\n')
-    # A random delimiter prevents upstream multiline errors from truncating the output.
-    delimiter = f'SUMMARY_{uuid.uuid4().hex}'
     with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
-        stream.write(f'summary<<{delimiter}\n{summary}\n{delimiter}\n')
+        stream.write(f'notification={json.dumps(notification_data(payload, execution), separators=(",", ":"))}\n')
         status = payload.get('operational_status')
-        if status not in ('success', 'completed_with_errors', 'completed_with_accepted_coverage_gaps'):
+        if status not in OPERATIONAL_RESULTS:
             status = 'failed'
         stream.write(f'operational_status={status}\n')
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:

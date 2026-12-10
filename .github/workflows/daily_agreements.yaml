@@ -14,6 +14,9 @@ on:
 permissions:
   contents: read
 
+env:
+  AGREEMENT_MASTER: ${{ github.event_name == 'workflow_dispatch' && inputs.master_account || 'I6413690' }}
+
 concurrency:
   group: daily-ibkr-agreements
   cancel-in-progress: false
@@ -25,9 +28,8 @@ jobs:
     env:
       AGM_API_EMAIL: ${{ secrets.AGM_API_EMAIL }}
       AGM_API_PASSWORD: ${{ secrets.AGM_API_PASSWORD }}
-      AGREEMENT_MASTER: ${{ github.event_name == 'workflow_dispatch' && inputs.master_account || 'I6413690' }}
     outputs:
-      summary: ${{ steps.publish.outputs.summary }}
+      notification: ${{ steps.publish.outputs.notification }}
     steps:
       - uses: actions/checkout@v4
       - name: Authenticate and submit agreements
@@ -80,10 +82,16 @@ jobs:
         shell: bash
         run: |
           summary_file="$RUNNER_TEMP/daily-agreements-summary.txt"
+          receipt_file="$RUNNER_TEMP/daily-agreements-receipt.json"
           if [ -f "$summary_file" ]; then summary=$(cat "$summary_file"); else summary='Submission failed before producing a result. Broker acceptance is unconfirmed.'; fi
-          delimiter="AGREEMENTS_$(python3 -c 'import uuid; print(uuid.uuid4())')"
-          printf 'summary<<%s\n%s\n%s\n' "$delimiter" "$summary" "$delimiter" >> "$GITHUB_OUTPUT"
           printf '## Daily IBKR agreement submission\n\n%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          if ! notification=$(jq -ec '{
+            verified, phase, accepted, formsRequested, documentsPrepared, skipped, completedAt,
+            batchCount: (.batches | if type == "array" then length else null end)
+          }' "$receipt_file" 2>/dev/null); then
+            notification=$(jq -cn --arg note "${summary%%$'\n'*}" '{note: $note}')
+          fi
+          printf 'notification=%s\n' "$notification" >> "$GITHUB_OUTPUT"
 
       - name: Retain preload receipt
         if: ${{ always() }}
@@ -96,48 +104,32 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-  notify-success:
+  notify:
     needs: prepare
-    if: ${{ success() }}
+    if: ${{ success() || failure() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Send success email
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Render agreements email
+        env:
+          NOTIFICATION: ${{ needs.prepare.outputs.notification }}
+          WORKFLOW_RESULT: ${{ needs.prepare.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 .github/scripts/daily_agreements_email.py \
+            --data "$NOTIFICATION" --status "$WORKFLOW_RESULT" --master "$AGREEMENT_MASTER" \
+            --run-url "$RUN_URL" --output-dir "$RUNNER_TEMP"
+      - name: Send agreements email
         uses: dawidd6/action-send-mail@v3
         with:
           server_address: smtp.gmail.com
           server_port: 465
           username: ${{ secrets.EMAIL_USERNAME }}
           password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "✅ Agreements workflow succeeded"
+          subject: ${{ needs.prepare.result == 'success' && '✅ Agreements workflow succeeded' || '❌ Agreements workflow failed' }}
           to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
-          body: |
-            Run summary:
-
-            ${{ needs.prepare.outputs.summary || 'Result: No workflow summary was produced. Review the workflow run for details.' }}
-
-            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-            Check broker acceptance before replaying a failed or interrupted submission.
-
-  notify-failure:
-    needs: prepare
-    if: ${{ failure() }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Send failure email
-        uses: dawidd6/action-send-mail@v3
-        with:
-          server_address: smtp.gmail.com
-          server_port: 465
-          username: ${{ secrets.EMAIL_USERNAME }}
-          password: ${{ secrets.EMAIL_PASSWORD }}
-          subject: "❌ Agreements workflow failed"
-          to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
-          from: aa@agmtechnology.com
-          body: |
-            Run summary:
-
-            ${{ needs.prepare.outputs.summary || 'Result: No workflow summary was produced. Review the workflow run for details.' }}
-
-            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-            Check broker acceptance before replaying a failed or interrupted submission.
+          body: file://${{ runner.temp }}/daily-agreements-email.txt
+          html_body: file://${{ runner.temp }}/daily-agreements-email.html
