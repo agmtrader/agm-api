@@ -1,9 +1,9 @@
-"""Render the daily Clients ETL notification from its sanitized aggregate summary."""
+"""Render the plain-text Clients ETL notification from its sanitized aggregate summary."""
 
 import os
 from pathlib import Path
 
-from workflow_email import completed_label, load_data, render_email, write_email
+from workflow_email import completed_label, load_data, render_email
 
 
 STATES = {
@@ -14,10 +14,10 @@ STATES = {
     'unknown': 'Unavailable',
 }
 RESULTS = {
-    'success': ('success', 'SUCCEEDED', 'Clients ETL completed'),
-    'completed_with_errors': ('partial', 'PARTIAL SUCCESS', 'Clients ETL completed with errors'),
-    'completed_with_accepted_coverage_gaps': ('partial', 'ACCEPTED COVERAGE GAPS', 'Clients ETL completed with coverage gaps'),
-    'failed': ('failure', 'ACTION REQUIRED', 'Clients ETL workflow failed'),
+    'success': 'Clients ETL completed',
+    'completed_with_errors': 'Clients ETL completed with errors',
+    'completed_with_accepted_coverage_gaps': 'Clients ETL completed with accepted coverage gaps',
+    'failed': 'Clients ETL workflow failed',
 }
 SOURCES = (
     ('account_details', 'Account details'),
@@ -35,7 +35,7 @@ COVERAGE_COUNTS = (
 def describe(snapshot, counts):
     state = STATES.get(snapshot.get('status'), STATES['unknown'])
     values = [f'{snapshot[key]:,} {label}' for key, label in counts if key in snapshot]
-    return ' · '.join([state, *values])
+    return f'{state} ({", ".join(values)})' if values else state
 
 
 def impact(coverage):
@@ -47,13 +47,13 @@ def impact(coverage):
                 f'{source[field]:,} {description}' for field, description in COVERAGE_COUNTS[1:4]
                 if source.get(field)
             ]
-            affected.append(f'{label}: {", ".join(counts) or STATES[source["status"]]}')
-    return '. '.join(affected) + '.' if affected else ''
+            affected.append(f'{label} — {", ".join(counts) or STATES[source["status"]]}')
+    return '\n'.join(affected)
 
 
 def render(data, workflow_result, operational_status, run_url):
     result = 'failed' if workflow_result == 'failure' else operational_status
-    kind, status, headline = RESULTS.get(result, RESULTS['success'])
+    headline = RESULTS.get(result, RESULTS['success'])
     details = []
     completed = completed_label(data.get('completed'))
     if completed:
@@ -66,8 +66,8 @@ def render(data, workflow_result, operational_status, run_url):
     notice = ''
     if not overview_available:
         notice = 'Terminal overview unavailable. Open the workflow run to review the logs.'
-    elif kind == 'failure':
-        notice = 'Open the workflow run to review the failure. The available stage results are shown below.'
+    elif result == 'failed':
+        notice = 'Review the workflow logs for the failure. Available results are listed below.'
     elif result == 'completed_with_errors':
         notice = impact(coverage) or 'Some stages reported processing errors. The stage and coverage results are shown below.'
     elif result == 'completed_with_accepted_coverage_gaps':
@@ -84,7 +84,7 @@ def render(data, workflow_result, operational_status, run_url):
         for key, label in SOURCES:
             snapshot = coverage.get(key, {})
             if key == 'compliance_tasks':
-                state = f'{describe(snapshot, ())} · Manual Portal export'
+                state = f'{describe(snapshot, ())} (manual Portal export)'
             else:
                 state = describe(snapshot, COVERAGE_COUNTS)
             sources.append((label, state))
@@ -98,27 +98,23 @@ def render(data, workflow_result, operational_status, run_url):
             sections.append(('Other items to review', exceptions))
 
     return render_email(
-        title='Daily Clients ETL',
-        kind=kind,
-        status=status,
         headline=headline,
         details=details,
         notice=notice,
         run_url=run_url,
-        run_note=('See the Actions summary for detailed diagnostics and the private overview link.'
-                  if overview_available else 'The Actions run contains any available execution details.'),
+        run_label='Workflow run and full diagnostics' if overview_available else 'Workflow run',
         sections=sections,
     )
 
 
 def main():
-    bodies = render(
+    body = render(
         load_data(os.environ.get('NOTIFICATION', '')),
         os.environ['WORKFLOW_RESULT'],
         os.environ.get('OPERATIONAL_STATUS', ''),
         os.environ['RUN_URL'],
     )
-    write_email(Path(os.environ['RUNNER_TEMP']), 'clients-etl-email', bodies)
+    (Path(os.environ['RUNNER_TEMP']) / 'clients-etl-email.txt').write_text(body, encoding='utf-8')
 
 
 if __name__ == '__main__':

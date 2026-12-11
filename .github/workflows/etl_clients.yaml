@@ -87,4 +87,3 @@ jobs:
           to: cr@agmtechnology.com,as@agmtechnology.com,aa@agmtechnology.com
           from: aa@agmtechnology.com
           body: file://${{ runner.temp }}/clients-etl-email.txt
-          html_body: file://${{ runner.temp }}/clients-etl-email.html
