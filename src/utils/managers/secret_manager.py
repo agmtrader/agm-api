@@ -35,6 +35,16 @@ def _cache_secret(secret_id: str, secret_value: str) -> None:
         expiration_time = time.time() + _CACHE_EXPIRATION_SECONDS
         _secret_cache[secret_id] = (secret_value, expiration_time)
 
+def _read_secret_payload(secret_id: str, version_id: str) -> bytes:
+    client = secretmanager.SecretManagerServiceClient()
+    secret_path = f"projects/agm-datalake/secrets/{secret_id}/versions/{version_id}"
+    response = client.access_secret_version(request={"name": secret_path})
+    return response.payload.data
+
+def get_latest_secret_text(secret_id: str) -> str:
+    """Read a rotating text secret without caching an old version."""
+    return _read_secret_payload(secret_id, 'latest').decode('utf-8')
+
 def get_secret(secret_id: str):
     try:
         # Check cache first
@@ -42,25 +52,14 @@ def get_secret(secret_id: str):
         if cached_secret is not None:
             return cached_secret
 
-        # Initialize the Secret Manager client
-        client = secretmanager.SecretManagerServiceClient()
-
-        # Define your project ID and secret name
-        project_id = "agm-datalake"
-        version_id = "1"
-
-        # Build the secret version path
-        secret_path = f"projects/{project_id}/secrets/{secret_id}/versions/{version_id}"
-
-        # Fetch the secret (ADC credentials are used here)
-        response = client.access_secret_version(request={"name": secret_path})
+        payload = _read_secret_payload(secret_id, '1')
         
         try:
-            json_string = response.payload.data.decode("UTF-8")
+            json_string = payload.decode("UTF-8")
             secrets = json.loads(json_string)
         except Exception as e:
             try:
-                json_string = response.payload.data.decode("ascii")
+                json_string = payload.decode("ascii")
                 secrets = json_string
             except Exception as e:
                 logger.error(f"All decoding attempts failed: {e}")

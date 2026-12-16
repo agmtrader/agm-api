@@ -7,10 +7,11 @@ import csv
 import os
 
 from src.utils.logger import logger
+from src.utils.managers.secret_manager import get_latest_secret_text
 from requests.exceptions import RequestException
 
-version='&v=3'
-url = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?"
+FLEX_SEND_REQUEST_URL = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest"
+FLEX_TOKEN_SECRET = "IBKR_FLEX_WEB_SERVICE_TOKEN"
 
 FLEX_QUERY_MAX_RETRIES = int(os.getenv('FLEX_QUERY_MAX_RETRIES', '6'))
 FLEX_QUERY_RETRY_DELAY_SECONDS = int(os.getenv('FLEX_QUERY_RETRY_DELAY_SECONDS', '3'))
@@ -41,14 +42,14 @@ def _poll_flex_response(
             if attempt >= max_retries - 1:
                 logger.error(
                     f'{operation_name} Failed after {max_retries} attempts. '
-                    f'Network error: {str(e)}'
+                    f'Network error: {type(e).__name__}'
                 )
                 raise Exception(
                     f'{operation_name} Failed after {max_retries} attempts. '
-                    f'Network error: {str(e)}'
-                ) from e
+                    f'Network error: {type(e).__name__}'
+                ) from None
             logger.warning(
-                f'{operation_name} network error on attempt {attempt + 1}/{max_retries}: {str(e)}. '
+                f'{operation_name} network error on attempt {attempt + 1}/{max_retries}: {type(e).__name__}. '
                 f'Retrying in {retry_delay_seconds}s.'
             )
             time.sleep(retry_delay_seconds)
@@ -77,7 +78,6 @@ def _poll_flex_response(
                 f'Error Code: {error_code}, Message: {error_message}'
             )
 
-        logger.error(f'{operation_name} Failed. Preview: {response.text[0:200]}')
         logger.info(
             f'{operation_name} in progress (code 1019). Retry attempt {attempt + 1} '
             f'after {retry_delay_seconds}s.'
@@ -91,16 +91,16 @@ def getFlexQuery(queryId):
 
     logger.info(f'Getting Flex Query for queryId: {queryId}')
 
-    token = "t=707418312601144786944"
-
-    xml_data = None
+    token = get_latest_secret_text(FLEX_TOKEN_SECRET).strip()
+    if not token:
+        raise RuntimeError('IBKR Flex Web Service token is empty in Secret Manager.')
 
     # Create url for GET request to API for generating a report
     logger.info('Requesting Flex Query Template...')
-    generatedTemplateURL = "".join([url, token, '&q=' + queryId, version])
     generatedTemplateResponse = _poll_flex_response(
         request_fn=lambda: rq.get(
-            url=generatedTemplateURL,
+            url=FLEX_SEND_REQUEST_URL,
+            params={'t': token, 'q': queryId, 'v': 3},
             timeout=FLEX_QUERY_HTTP_TIMEOUT_SECONDS
         ),
         operation_name='Flex Query Template Generation',
@@ -112,7 +112,7 @@ def getFlexQuery(queryId):
     try:
         tree = ET.ElementTree(ET.fromstring(generatedTemplateResponse.content))
         root = tree.getroot()
-        refCode = "&q=%s" % root.find('ReferenceCode').text
+        refCode = root.find('ReferenceCode').text
     except Exception as e:
         logger.error(f'Error parsing Flex Query Template XML: {str(e)}')
         raise Exception(f'Error parsing Flex Query Template XML: {str(e)}')
@@ -120,10 +120,10 @@ def getFlexQuery(queryId):
     # Create url for GET request to API to fetch generated report
     logger.info("Generating Flex Query...")
     generatedReportURL = root.find('Url').text
-    generatedReportURL = "".join([generatedReportURL, "?",token, refCode, version])
     generatedReportResponse = _poll_flex_response(
         request_fn=lambda: rq.get(
             url=generatedReportURL,
+            params={'t': token, 'q': refCode, 'v': 3},
             allow_redirects=True,
             timeout=FLEX_QUERY_HTTP_TIMEOUT_SECONDS
         ),
