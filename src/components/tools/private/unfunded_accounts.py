@@ -55,6 +55,7 @@ UNFUNDED_ACCOUNT_EXCLUSIONS = frozenset({
 # unit (including tiny negative fee balances) as displayed zero as well.
 NAV_ZERO_DISPLAY_THRESHOLD = 0.5
 EMAIL_EXCLUSION_REASON = 'Explicit email exclusion'
+UNAVAILABLE_BALANCE_REASON = 'Balance unavailable'
 
 
 def _valid_email(value):
@@ -240,7 +241,13 @@ def prepare_unfunded_recipients():
     contacts_to_email['date_opened'] = contacts_to_email['Date Opened'].dt.strftime('%Y-%m-%d')
     columns = EMAIL_RECIPIENT_FIELDS + ['internal_account_id', 'reported_nav', 'ibkr_equity', 'date_opened']
     projected = contacts_to_email[columns]
-    return projected.astype(object).where(pd.notna(projected), None).to_dict(orient='records')
+    rows = projected.astype(object).where(pd.notna(projected), None).to_dict(orient='records')
+    for row in rows:
+        row['ibkr_status'] = 'Open'
+        row['skip_reason'] = funding_reminder_skip_reason(row['email'])
+        if row['reported_nav'] is None and row['ibkr_equity'] is None:
+            row['skip_reason'] = row['skip_reason'] or UNAVAILABLE_BALANCE_REASON
+    return rows
 
 
 def _fresh_open_details_by_account(details):
@@ -296,10 +303,4 @@ def _saved_equity(account, refresh):
 
 
 def get_unfunded_accounts_review():
-    rows = prepare_unfunded_recipients()
-    for row in rows:
-        row['skip_reason'] = funding_reminder_skip_reason(row['email'])
-        nav = row['reported_nav']
-        if nav is not None and not isfinite(nav):
-            row['reported_nav'] = None
-    return {'rows': rows}
+    return {'rows': prepare_unfunded_recipients()}

@@ -11,9 +11,7 @@ from src.components.tools.public.reporting import (
 )
 from src.components.clients.contacts import create_contact_screenings_batch_from_contact_ids
 from src.components.tools.private.unfunded_accounts import (
-    EMAIL_EXCLUSION_REASON,
     EMAIL_RECIPIENT_FIELDS,
-    funding_reminder_skip_reason,
     prepare_unfunded_recipients,
 )
 from src.utils.connectors.supabase import db
@@ -165,7 +163,7 @@ def send_unfunded_emails():
     from src.components.clients.accounts import send_funding_notification_email
 
     recipients = [
-        {field: row[field] for field in EMAIL_RECIPIENT_FIELDS}
+        {field: row[field] for field in [*EMAIL_RECIPIENT_FIELDS, 'skip_reason']}
         for row in prepare_unfunded_recipients()
     ]
     with_client_email = sum(
@@ -180,21 +178,13 @@ def send_unfunded_emails():
     summary = {'total': len(recipients), 'sent': 0, 'failed': 0, 'skipped': 0}
     for contact in recipients:
         client_email = contact.get('email')
-        skip_reason = funding_reminder_skip_reason(client_email)
+        skip_reason = contact.pop('skip_reason')
         if skip_reason:
             contact.update(status='skipped', reason=skip_reason)
             summary['skipped'] += 1
-            if skip_reason == EMAIL_EXCLUSION_REASON:
-                logger.info("Skipping unfunded email (explicit exclusion): account=%r" % contact.get('ibkr_account_number'))
-                continue
-            logger.info(
-                "Skipping unfunded email (invalid client email): account=%r client=%r email=%r "
-                "advisor_email=%r business_days_since_opened=%r notice_number=%r" % (
-                    contact.get('ibkr_account_number'), contact.get('name'), client_email,
-                    contact.get('advisor_email'), contact.get('business_days_since_date_opened'),
-                    contact.get('notice_number'),
-                )
-            )
+            logger.info("Skipping unfunded email: account=%r reason=%r" % (
+                contact.get('ibkr_account_number'), skip_reason,
+            ))
             continue
 
         advisor_email = contact.get('advisor_email')
