@@ -29,6 +29,21 @@ def render(mode, body, http_status):
     lines = [f'Screenings skipped: {skipped}']
     comparison = body.get('sanctions_comparison') or {}
     lines.append('Sanctions available: ' + show(comparison.get('all_available')))
+    lines.append('Sanctions unchanged: ' + show(comparison.get('all_same')))
+    reason = body.get('skip_reason')
+    safe_reasons = {
+        'OFAC, UK, and UN sanctions lists unchanged vs yesterday',
+        'All linked contacts already screened today',
+    }
+    if skipped:
+        if reason in safe_reasons:
+            lines.append('Skip reason: ' + reason)
+        elif comparison.get('all_available') is True and comparison.get('all_same') is True:
+            lines.append('Skip reason: OFAC, UK, and UN sanctions lists unchanged vs yesterday')
+        elif comparison.get('all_available') is False:
+            lines.append('Skip reason: no confirmed list delta; required comparison inputs unavailable')
+        else:
+            lines.append('Skip reason: unavailable; inspect API comparison evidence')
     for name in ('ofac', 'uk', 'un'):
         delta = (comparison.get('lists') or {}).get(name) or {}
         lines.append(f'{name.upper()} delta: +{show(count(delta, "added_count"))} / -{show(count(delta, "removed_count"))}')
@@ -62,6 +77,12 @@ def render(mode, body, http_status):
         if values['screenings_with_list_matches'] is not None and values['screenings_without_list_matches'] is not None:
             good = good and values['screenings_with_list_matches'] + values['screenings_without_list_matches'] == values['screenings_executed']
             good = good and all(values[key] is not None and values[key] <= values['screenings_with_list_matches'] for key in ('ofac_matches', 'uk_matches', 'un_matches'))
+    if good and skipped:
+        planned = reason == 'All linked contacts already screened today' or (comparison.get('all_available') is True and comparison.get('all_same') is True)
+        outcome = 'SUCCESS — planned skip' if planned else 'COMPLETED — controlled skip; comparison evidence needs review'
+    else:
+        outcome = 'SUCCESS' if good else 'FAILED — invalid result or screening errors'
+    lines.insert(0, 'Operational result: ' + outcome)
     return bool(good), '\n'.join(lines)
 
 

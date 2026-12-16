@@ -100,6 +100,10 @@ def render(payload, execution):
              f'Completed (UTC): {text(execution_status.get("completionTime"))}',
              f'Clients ETL status: {text(payload.get("operational_status"))}',
              f'Execution: {text(run_id)}', f'Raw pipeline: {text(payload.get("status"))}']
+    result = payload.get('operational_status')
+    label = {'success': 'SUCCESS', 'completed_with_accepted_coverage_gaps': 'SUCCESS — accepted coverage exclusions', 'completed_with_errors': 'PARTIAL — actual processing errors; see affected source below'}.get(result, 'FAILED / UNVERIFIED — terminal evidence required')
+    lines.insert(0, 'Operational result: ' + label)
+    lines.append('Planned account exclusions and manual-input skips are not processing failures. Account details, pending tasks and registration tasks are separate sources.')
     if run_id:
         lines.append(f'Full overview: gs://agm-datalake-etl-runs/runs/{text(run_id)}/overview.json')
     if payload.get('operational_status') == 'completed_with_errors':
@@ -139,7 +143,7 @@ def render(payload, execution):
     for step in detail_steps:
         counts = step.get('summary', {})
         lines.append('')
-        lines.append(f'IBKR refresh: {text(counts.get("successful"))} fresh, '
+        lines.append(f'IBKR account details refresh: {text(counts.get("successful"))} fresh, '
                      f'{text(counts.get("failed"))} failed, {text(counts.get("retained_stale"))} retained stale')
         delinked = sum(outcome.get('status') == 'skipped' and outcome.get('reason') == 'account_delinked'
                        for outcome in step.get('outcomes', []))

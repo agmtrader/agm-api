@@ -208,3 +208,4 @@ cython_debug/
 !operations/management_commission_overrides.sql
 !operations/management_commission_overrides_seed.sql
 !operations/commission_history.sql
+!operations/commission_posting.sql

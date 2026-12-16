@@ -73,12 +73,19 @@ jobs:
             if [ -z "$error_lines" ]; then error_lines="- None"; fi
             if [ -z "$skipped_lines" ]; then skipped_lines="- None"; fi
 
-            summary_output=$(printf "Alias update summary\nPending: %s\nAliases updated: %s\nErrors: %s\nSkipped: %s\n\nUpdated aliases:\n%s\n\nErrors:\n%s\n\nSkipped reasons:\n%s\n" \
-              "$pending" "$updated" "$errors" "$skipped" "$accounts_lines" "$error_lines" "$skipped_lines")
+            outcome="SUCCESS — completed; planned skips are not errors"
+            if [ "$http_status" != "200" ]; then
+              outcome="FAILED — API request failed"
+            elif [ "$errors" -gt 0 ]; then
+              outcome="PARTIAL — account update errors"
+            fi
+            summary_output=$(printf "Alias update summary\nOperational result: %s\nPending: %s\nAliases updated: %s\nErrors: %s\nSkipped: %s\n\nUpdated aliases:\n%s\n\nErrors:\n%s\n\nSkipped reasons:\n%s\n" \
+              "$outcome" "$pending" "$updated" "$errors" "$skipped" "$accounts_lines" "$error_lines" "$skipped_lines")
 
             printf "summary<<EOF\n%s\nEOF\n" "$summary_output" >> "$GITHUB_OUTPUT"
             printf "aliases_updated=%s\nerrors=%s\n" "$updated" "$errors" >> "$GITHUB_OUTPUT"
             echo "$summary_output"
+            printf '%s\n' "$summary_output" >> "$GITHUB_STEP_SUMMARY"
 
             if [ "$http_status" = "200" ] && [ "$errors" -gt 0 ]; then
               echo "::warning::Alias update completed with $errors account error(s); see the per-account errors above"

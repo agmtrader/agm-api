@@ -62,6 +62,8 @@ def render(payload, http_status, fatal=None):
                 f'| Status | {label} |\n' + ''.join(
                     f'| Total {"records" if key == "total" else key} | {counts[key]} |\n'
                     for key in ('sent', 'failed', 'skipped', 'total')))
+    message += '\nSkipped recipients follow eligibility/exclusion rules; skips do not make this run partial.'
+    markdown += '\nSkipped recipients follow eligibility/exclusion rules; skips do not make this run partial.\n'
     markdown += '\nSent means the Gmail send helper returned successfully; inbox delivery is not verified.\n'
     if legacy:
         markdown += '\nLegacy API response: counts inferred from the completed batch; per-recipient message IDs are unavailable.\n'

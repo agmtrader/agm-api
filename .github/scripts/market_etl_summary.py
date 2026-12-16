@@ -41,6 +41,9 @@ def render(payload, execution, run_id):
     lines.append(f'Workflow: {workflow}')
     if valid_id:
         lines.append(f'Private overview: gs://agm-datalake-etl-runs/runs/{run_id}/overview.json')
+    error_type = payload.get('error_type')
+    if error_type in {'ModuleNotFoundError', 'ImportError', 'TimeoutError', 'PermissionError', 'ValueError', 'RuntimeError'}:
+        lines.append('Runner error category: ' + error_type)
     if not payload:
         lines.append('Terminal overview unavailable; counts unavailable.')
     if any(payload.get(k) for k in ('error_type', 'lock_release_error', 'overview_publication_error')):

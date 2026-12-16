@@ -198,7 +198,7 @@ def _select_source(drive, start, today):
     return matches[0], provenance
 
 
-def generate_monthly_report(month=None):
+def generate_monthly_report(month=None, session=None):
     user, _ = _principal()
     now = datetime.now(TIMEZONE)
     start, end = _period(month, now.date())
@@ -220,13 +220,13 @@ def generate_monthly_report(month=None):
     if not {'ClientAccountID', 'CurrencyPrimary', 'Date', 'Net', 'LevelOfDetail'} <= fields or not fields.intersection({'FeeType', 'Fee Type'}):
         raise ServiceError('Client Fees snapshot is missing required columns.', 503)
 
-    @db.with_session(commit=False)
     def configurations(session):
         return {row['account']: dict(row) for row in session.execute(text('SELECT account, advisor, allocations, version FROM public.management_commission_overrides ORDER BY account')).mappings()}
 
     privileged = str(user.get('email') or '').strip().lower() in HOUSE_VIEWER_EMAILS
     metadata = dict(name=source['name'], query='732383', modified_at=source.get('modifiedTime'), version=source.get('version'), sha256=hashlib.sha256(raw).hexdigest(), **provenance)
-    report = build_monthly_report(list(reader), configurations(), metadata, now, privileged, month)
+    overrides = configurations(session) if session is not None else db.with_session(commit=False)(configurations)()
+    report = build_monthly_report(list(reader), overrides, metadata, now, privileged, month)
     if provenance['extract_end'] and date.fromisoformat(provenance['extract_end']) < end:
         report['warnings'].insert(0, f"The latest archived extract ends {provenance['extract_end']}, before the selected month ends. This preview may not cover the entire month.")
     return report
