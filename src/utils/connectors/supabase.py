@@ -521,6 +521,23 @@ class Supabase:
             amount = Column(Numeric, nullable=False)
             currency = Column(Text, nullable=True)
 
+        class CommissionPostingBatch(self.Base):
+            __tablename__ = 'commission_posting_batches'
+            id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+            month_start = Column(Date, nullable=False)
+            revision = Column(Integer, nullable=False)
+            previous_id = Column(UUID(as_uuid=True), ForeignKey('commission_posting_batches.id'), nullable=True)
+            request_id = Column(UUID(as_uuid=True), nullable=False, unique=True)
+            review_hash = Column(Text, nullable=False)
+            action = Column(Text, nullable=False)
+            reason = Column(Text, nullable=False)
+            actor_id = Column(UUID(as_uuid=True), ForeignKey('user.id'), nullable=False)
+            actor_email = Column(Text, nullable=False)
+            posted_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.statement_timestamp())
+            snapshot = Column(JSONB, nullable=False)
+            lines = Column(JSONB, nullable=False)
+            __table_args__ = (UniqueConstraint('month_start', 'revision'),)
+
         class RiskProfile(self.Base):
             __tablename__ = 'risk_profile'
             id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -602,6 +619,7 @@ class Supabase:
         self.ManagementCommissionOverrideHistory = ManagementCommissionOverrideHistory
         self.CommissionHistoryImport = CommissionHistoryImport
         self.CommissionHistoryRow = CommissionHistoryRow
+        self.CommissionPostingBatch = CommissionPostingBatch
         self.RiskProfile = RiskProfile    
         self.TradeTicket = TradeTicket
         self.TransactionMonitoringAlert = TransactionMonitoringAlert
