@@ -88,7 +88,8 @@ def prepare_unfunded_recipients():
     accounts_data = read_accounts({})
     account_contacts_data = read_account_contacts({})
 
-    # Extract clients report for account status and date opened information
+    # The Clients report defines the client population and supplies opening dates.
+    # IBKR Details supplies the account status.
     clients_data = get_clients_report()
 
     # Extract contacts and advisors data to get email addresses
@@ -113,7 +114,7 @@ def prepare_unfunded_recipients():
     accounts_df = accounts_df.loc[has_ibkr_account_number].copy()
 
     nav_totals = pd.to_numeric(nav_df['Total'], errors='coerce')
-    qualifying_nav = nav_df.loc[nav_totals < NAV_ZERO_DISPLAY_THRESHOLD, ['ClientAccountID']].copy()
+    qualifying_nav = nav_df.loc[nav_totals.gt(float('-inf')) & nav_totals.lt(NAV_ZERO_DISPLAY_THRESHOLD), ['ClientAccountID']].copy()
     qualifying_nav['nav'] = nav_totals.loc[qualifying_nav.index]
     qualifying_nav['ClientAccountID'] = qualifying_nav['ClientAccountID'].astype('string').str.strip()
     nav_by_account = qualifying_nav.groupby('ClientAccountID')['nav'].min()
@@ -131,26 +132,29 @@ def prepare_unfunded_recipients():
         ~account_numbers.loc[total_accounts.index].isin(UNFUNDED_ACCOUNT_EXCLUSIONS)
     ]
 
-    # Filter for only accounts that have Status Open in clients
-    open_status = (
-        clients_df['Status']
-        .astype('string')
-        .str.strip()
-        .str.casefold()
-        .eq('open')
-    )
-    open_account_ids = (
-        clients_df.loc[open_status, 'Account ID']
-        .astype('string')
-        .str.strip()
-    )
+    fresh_details = _fresh_open_details_by_account(get_ibkr_details())
+    client_account_ids = clients_df['Account ID'].astype('string').str.strip()
     total_accounts = total_accounts[
-        total_accounts['ibkr_account_number'].isin(open_account_ids)
+        total_accounts['ibkr_account_number'].isin(fresh_details.keys() & set(client_account_ids))
+    ].copy()
+    total_accounts['reported_nav'] = total_accounts['ibkr_account_number'].map(nav_by_account)
+
+    fallback_equity = {
+        number: _saved_equity(account, refresh)
+        for number, (account, refresh) in fresh_details.items()
+        if number in accounts_missing_nav
+    }
+    total_accounts['ibkr_equity'] = total_accounts['ibkr_account_number'].map(fallback_equity)
+    funded_by_equity = {
+        number for number, equity in fallback_equity.items()
+        if equity is not None and equity['value'] >= NAV_ZERO_DISPLAY_THRESHOLD
+    }
+    total_accounts = total_accounts.loc[
+        ~total_accounts['ibkr_account_number'].isin(funded_by_equity)
     ]
 
-    total_accounts['reported_nav'] = total_accounts['ibkr_account_number'].astype('string').str.strip().map(nav_by_account)
-
     # Parse date opened to enrich email context fields
+    clients_df['Account ID'] = client_account_ids
     clients_df['Date Opened'] = pd.to_datetime(clients_df['Date Opened'], errors='coerce')
 
     # Merge Date Opened into total_accounts
@@ -234,13 +238,16 @@ def prepare_unfunded_recipients():
             contacts_to_email.at[index, 'name'] = alternatives[0].get('name')
 
     contacts_to_email['date_opened'] = contacts_to_email['Date Opened'].dt.strftime('%Y-%m-%d')
-    columns = EMAIL_RECIPIENT_FIELDS + ['internal_account_id', 'reported_nav', 'date_opened']
+    columns = EMAIL_RECIPIENT_FIELDS + ['internal_account_id', 'reported_nav', 'ibkr_equity', 'date_opened']
     projected = contacts_to_email[columns]
     return projected.astype(object).where(pd.notna(projected), None).to_dict(orient='records')
 
 
-def _saved_equity_by_account(details, account_numbers):
-    equity = {}
+def _fresh_open_details_by_account(details):
+    if not isinstance(details, list) or not details:
+        raise ServiceError('IBKR account details are unavailable for funding reminders', 503)
+
+    open_details = {}
     seen = set()
     for row in details:
         if not isinstance(row, dict):
@@ -255,29 +262,37 @@ def _saved_equity_by_account(details, account_numbers):
             if not isinstance(account, dict):
                 continue
             number = str(account.get('accountId') or '').strip()
-            if number not in account_numbers:
+            if not number:
                 continue
             if number in seen:
-                equity.pop(number, None)
+                open_details.pop(number, None)
                 continue
             seen.add(number)
             refresh = snapshot.get('_agm_refresh') or row.get('_agm_refresh')
             if not isinstance(refresh, dict) or refresh.get('status') != 'fresh':
                 continue
-            raw_equity = account.get('equity')
-            if isinstance(raw_equity, bool):
-                continue
-            try:
-                value = float(raw_equity)
-            except (TypeError, ValueError):
-                continue
-            if isfinite(value):
-                equity[number] = {
-                    'value': value,
-                    'currency': account.get('baseCurrency'),
-                    'as_of': refresh.get('last_success_at'),
-                }
-    return equity
+            if str(account.get('clearingStatus') or '').strip().upper() == 'O':
+                open_details[number] = account, refresh
+    if not open_details:
+        raise ServiceError('No fresh open IBKR account details for funding reminders', 503)
+    return open_details
+
+
+def _saved_equity(account, refresh):
+    raw_equity = account.get('equity')
+    if isinstance(raw_equity, bool):
+        return None
+    try:
+        value = float(raw_equity)
+    except (TypeError, ValueError):
+        return None
+    if not isfinite(value):
+        return None
+    return {
+        'value': value,
+        'currency': account.get('baseCurrency'),
+        'as_of': refresh.get('last_success_at'),
+    }
 
 
 def get_unfunded_accounts_review():
@@ -287,14 +302,4 @@ def get_unfunded_accounts_review():
         nav = row['reported_nav']
         if nav is not None and not isfinite(nav):
             row['reported_nav'] = None
-    missing = {row['ibkr_account_number'] for row in rows if row['reported_nav'] is None}
-    if missing:
-        try:
-            equity = _saved_equity_by_account(get_ibkr_details() or [], missing)
-        except ServiceError:
-            # The review remains available if its optional account-details snapshot fails.
-            equity = {}
-        for row in rows:
-            if row['reported_nav'] is None:
-                row['ibkr_equity'] = equity.get(row['ibkr_account_number'])
     return {'rows': rows}
