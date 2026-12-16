@@ -71,6 +71,16 @@ def tasks_review_route():
     return get_tasks_review(request.args), 200, {'Cache-Control': 'private, no-store'}
 
 
+@bp.route('/unfunded_accounts_review', methods=['GET'])
+@require_scope('all')
+@format_response
+def unfunded_accounts_review_route():
+    """Preview the funding-reminder batch using the saved reporting data."""
+    from src.components.tools.private.unfunded_accounts import get_unfunded_accounts_review
+
+    return get_unfunded_accounts_review(), 200, {'Cache-Control': 'private, no-store'}
+
+
 def _sls_outreach_admin():
     email = str(g.current_user.get('email') or '').lower()
     if not email.endswith('@agmtechnology.com'):
