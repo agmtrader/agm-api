@@ -6,7 +6,8 @@ import re
 
 import pandas as pd
 
-from src.components.tools.public.reporting import get_clients_report, get_nav_report
+from src.components.tools.public.reporting import get_clients_report, get_ibkr_details, get_nav_report
+from src.utils.exception import ServiceError
 
 
 # Explicit funding-reminder opt-outs requested by clients or the AGM owner.
@@ -238,6 +239,47 @@ def prepare_unfunded_recipients():
     return projected.astype(object).where(pd.notna(projected), None).to_dict(orient='records')
 
 
+def _saved_equity_by_account(details, account_numbers):
+    equity = {}
+    seen = set()
+    for row in details:
+        if not isinstance(row, dict):
+            continue
+        snapshots = row.get('ibkrdetails')
+        if not isinstance(snapshots, list):
+            snapshots = [row]
+        for snapshot in snapshots:
+            if not isinstance(snapshot, dict):
+                continue
+            account = snapshot.get('account')
+            if not isinstance(account, dict):
+                continue
+            number = str(account.get('accountId') or '').strip()
+            if number not in account_numbers:
+                continue
+            if number in seen:
+                equity.pop(number, None)
+                continue
+            seen.add(number)
+            refresh = snapshot.get('_agm_refresh') or row.get('_agm_refresh')
+            if not isinstance(refresh, dict) or refresh.get('status') != 'fresh':
+                continue
+            raw_equity = account.get('equity')
+            if isinstance(raw_equity, bool):
+                continue
+            try:
+                value = float(raw_equity)
+            except (TypeError, ValueError):
+                continue
+            if isfinite(value):
+                equity[number] = {
+                    'value': value,
+                    'currency': account.get('baseCurrency'),
+                    'as_of': refresh.get('last_success_at'),
+                }
+    return equity
+
+
 def get_unfunded_accounts_review():
     rows = prepare_unfunded_recipients()
     for row in rows:
@@ -245,4 +287,14 @@ def get_unfunded_accounts_review():
         nav = row['reported_nav']
         if nav is not None and not isfinite(nav):
             row['reported_nav'] = None
+    missing = {row['ibkr_account_number'] for row in rows if row['reported_nav'] is None}
+    if missing:
+        try:
+            equity = _saved_equity_by_account(get_ibkr_details() or [], missing)
+        except ServiceError:
+            # The review remains available if its optional account-details snapshot fails.
+            equity = {}
+        for row in rows:
+            if row['reported_nav'] is None:
+                row['ibkr_equity'] = equity.get(row['ibkr_account_number'])
     return {'rows': rows}
